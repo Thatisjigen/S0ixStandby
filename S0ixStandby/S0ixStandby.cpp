@@ -61,7 +61,9 @@
 //                          result in NVRAM (s0ix-gpu-last); for debugging
 //              s0ixfn=N    bitmask of _DSM functions allowed to run, e.g.
 //                          s0ixfn=0x18 = display off/on only (3,4),
-//                          s0ixfn=0x60 = entry/exit only (5,6). Default: all.
+//                          s0ixfn=0x60 = entry/exit only (5,6). Default: all;
+//                          on Alder Lake and Raptor Lake 0x198 (3,4,7,8), as
+//                          fn 5 holds the package at PC2/PC3 there (#7)
 //
 //  SPDX-License-Identifier: BSD-3-Clause
 //
@@ -322,6 +324,24 @@ static uint32_t cstateSupport(uint32_t &modelOut)
 // one it stops the CPU with interrupts off (osfmk/i386/pmCPU.c), so the first
 // Deep Idle sleep never wakes. Reported on a Ryzen 5 5500U, with and without
 // the _DSM calls.
+// Alder Lake and Raptor Lake: the Intel _DSM fn 5 (LPS0 entry) sets the Type-C
+// IOM's DPOF bit, and once that is written the package stays at PC2/PC3 until
+// a reboot (FINDINGS §13, #7). Unless s0ixfn says otherwise, fn 5/6 are left
+// out there; display off/on and Microsoft's modern standby entry/exit run.
+static const uint32_t kFnNoLps0 = (1U << kFnDisplayOff) | (1U << kFnDisplayOn) |
+                                  (1U << kFnMsSleepEntry) | (1U << kFnMsSleepExit);   // 0x198
+static bool cpuLatchesDpof()
+{
+	uint32_t model = 0;
+	if (!cstateSupport(model)) return false;
+	switch (model) {
+	case 0x97: case 0x9A: case 0xBE:   // Alder Lake
+	case 0xB7: case 0xBA: case 0xBF:   // Raptor Lake
+		return true;
+	}
+	return false;
+}
+
 static bool cpuIsAMD()
 {
 	uint32_t a, b, c, d;
@@ -381,6 +401,8 @@ bool S0ixStandby::start(IOService *provider)
 	uint32_t fn = 0;
 	if (PE_parse_boot_argn("s0ixfn", &fn, sizeof(fn)))
 		fnAllow = fn;
+	else if (cpuLatchesDpof())
+		fnAllow = kFnNoLps0;
 
 	if (!gLogLock) gLogLock = IOSimpleLockAlloc();
 	if (!IOService::start(provider))

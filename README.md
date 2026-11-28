@@ -140,7 +140,7 @@ under *Known limitations* is a WhateverXe issue independent of sleep.
 | `-s0ixrefclk` | experimental: at a Deep Idle sleep, with the display core already down (DC9), set the PCH display reference clock workaround i915 applies on suspend (`SOUTH_CHICKEN1` bit 7); cleared at wake |
 | `-s0ixgpuprobe` | debugging: also probe an idle iGPU and keep the last result in NVRAM (`nvram s0ix-gpu-last`) |
 | `-s0ixnodsm` | measure only, never call `_DSM` |
-| `s0ixfn=<mask>` | only call the listed `_DSM` functions (debugging) |
+| `s0ixfn=<mask>` | only call the listed `_DSM` functions (debugging). Default: all; `0x198` on Alder / Raptor Lake, see FINDINGS §13 (`s0ixfn=0xffffffff` runs all of them again) |
 | `-s0ixpmcdump` | snapshot the PMC register page at boot and at each halt |
 | `-s0ixnocst` | don't read CPU C-state MSRs |
 | `-s0ixoff` | don't load |

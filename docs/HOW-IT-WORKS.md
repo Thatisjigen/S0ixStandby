@@ -151,7 +151,7 @@ On the HP EliteBook 840 G8 everything up to the fourth row works (0.4.0:
 |---|---|
 | `-s0ixoff` | don't load (SSDT-only Deep Idle remains) |
 | `-s0ixnodsm` | measure only, never call `_DSM` |
-| `s0ixfn=<mask>` | only call the listed `_DSM` functions (debugging) |
+| `s0ixfn=<mask>` | only call the listed `_DSM` functions (debugging). Default: all; `0x198` on Alder / Raptor Lake, see FINDINGS §13 (`s0ixfn=0xffffffff` runs all of them again) |
 | `-s0ixd3` | keep driverless PCI devices in D3hot |
 | `-s0ixdbg` | verbose log |
 | `-s0ixpmcdump` | snapshot the PMC register page at boot and at each halt |
