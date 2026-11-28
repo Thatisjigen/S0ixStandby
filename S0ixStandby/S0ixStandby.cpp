@@ -39,7 +39,8 @@
 //                          ISHTP suspend (D0i3) / resume across Deep Idle (#7)
 //              -s0ixpwrbtnwake  experimental: set PM1_EN.PWRBTN_EN for the Deep
 //                          Idle halt if macOS left it off (fixed-feature power
-//                          button), restored right after the halt
+//                          button), restored right after the halt; a wake by
+//                          the button is reported as user activity (full wake)
 //              -s0ixlanpm  every PCI Ethernet function for the Deep Idle halt:
 //                          D3hot if left in D0, bus mastering off, Intel
 //                          CTRL_EXT.DRV_LOAD cleared; restored at wake (#14)
@@ -2081,6 +2082,24 @@ void S0ixStandby::publishEcWake()
 	LOG("EC wake %s", buf);
 }
 
+// -s0ixpwrbtnwake: the button ends the halt through PM1, and nothing tells
+// macOS who it was. With no wake reason the wake is a dark one: the display
+// stays off and the system sleeps again unless somebody uses it. The button
+// is that somebody: tickle the display wrangler, as the HID system does for
+// a key, and power management turns the dark wake into a full one.
+void S0ixStandby::reportPowerButtonWake()
+{
+	if (!pwrbtnArmed || !wakeInfoValid || !(pm1StsAtWake & kPm1PwrbtnEn)) return;
+	OSDictionary *match = serviceMatching("IODisplayWrangler");
+	if (!match) return;
+	IOService *wrangler = copyMatchingService(match);
+	match->release();
+	if (!wrangler) return;
+	wrangler->activityTickle(0, 0);
+	wrangler->release();
+	LOG("power button wake: reported as user activity");
+}
+
 void S0ixStandby::publishWakeInfo()
 {
 	if (!gpe0StsPort) return;
@@ -2411,6 +2430,7 @@ void S0ixStandby::publishTimerFired(OSObject *owner, IOTimerEventSource *sender)
 	S0ixStandby *self = OSDynamicCast(S0ixStandby, owner);
 	if (!self) return;
 	if (self->pendingPublish) {
+		self->reportPowerButtonWake();
 		self->publish();
 		// The framebuffer restores the display a few seconds after the wake
 		// action: take a second look once it should be done.

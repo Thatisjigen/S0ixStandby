@@ -421,6 +421,7 @@ private:
 	void findEcGpe();
 	void publishEcWake();
 	void publishWakeInfo();
+	void reportPowerButtonWake();
 	bool setupRtcBlock();
 	void updateAC();
 	static void acTimerFired(OSObject *owner, IOTimerEventSource *sender);
