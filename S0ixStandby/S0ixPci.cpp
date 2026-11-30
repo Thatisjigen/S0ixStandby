@@ -14,6 +14,11 @@
 //                     restore it at wake. Bit = index in Linux's ltr_show
 //                     list (e.g. bit 8 = SOUTHPORT_C = root ports 00:1d.x).
 //                     Only for devices that are idle during sleep.
+//    -s0ixl12         opt-in: PCI-PM L1.2 on root-port links whose endpoint is
+//                     in D3hot at the Deep Idle sleep action, with the timing
+//                     values Linux computes (aspm_calc_l12_info); restored at
+//                     the wake action. Design and values: vikenzo196
+//                     (S0ixSleep l12Prepare/l12Apply/l12Restore, BSD-3).
 //    -s0ixlans0ix     opt-in (implies -s0ixlanpm): Linux e1000e's S0ix entry
 //                     flow for the PCH-integrated Intel I219 (00:1f.6) at the
 //                     sleep action and its exit flow at the wake action
@@ -63,7 +68,8 @@ void S0ixStandby::pciCapture(PciRec &r)
 
 void S0ixStandby::setupPciDump()
 {
-	if (!pciDump || pciCount) return;
+	if ((!pciDump && !l12Enabled) || pciScanned) return;
+	pciScanned = true;
 	OSDictionary *match = serviceMatching("IOPCIDevice");
 	OSIterator *it = match ? getMatchingServices(match) : nullptr;
 	OSSafeReleaseNULL(match);
@@ -99,7 +105,8 @@ void S0ixStandby::setupPciDump()
 	}
 	it->release();
 	for (uint32_t k = 0; k < pciCount; k++) pciCapture(pci[k]);
-	publishPci("PCIe link PM (awake)", false);
+	if (pciDump) publishPci("PCIe link PM (awake)", false);
+	if (l12Enabled) l12Setup();
 }
 
 // One line per function: what lspci -vvv shows as LnkCtl / DevCtl2 / L1SubCtl1.
@@ -485,4 +492,111 @@ bool S0ixStandby::i219Eligible(const LanDev &l) const
 {
 	return lanS0ix && l.reg && l.vid == 0x8086 && l.bus == 0 && l.slot == 0x1F && l.fn == 6 &&
 	       l.i219Gen != 0 && l.mapLen >= 0x5C00;
+}
+
+// ---------------------------------------------------------------------------
+// -s0ixl12: PCI-PM L1.2 for the Deep Idle halt
+// ---------------------------------------------------------------------------
+// A link whose endpoint sits in D3hot stays in L1 with its reference clock
+// request asserted unless L1 PM Substates are enabled; on a CPU or PCH root
+// port that can hold the package in PC3 (vikenzo196, RPL-H NVMe: PC3 -> PC10).
+// macOS doesn't program L1 PM Substates. For each root port with device 0 on
+// its secondary bus, both ends supporting PCI-PM L1.2 and L1 PM Substates,
+// and the endpoint's CLKREQ# enabled in LnkCtl (a sign the board routes it):
+//   CMRT  = the larger Common_Mode_Restore_Time of the two ends (port only)
+//   T_POWER_ON from the end with the longer time (both ends, Control 2)
+//   LTR_L1.2_THRESHOLD = 2 us + 4 us + CMRT, smallest scale that fits 10 bits
+// Applied (Control 2 then Control 1, port first) only when the endpoint is in
+// D3hot; restored at wake (Control 1 then Control 2, endpoint first).
+
+static uint32_t l12TPowerOnUs(uint32_t cap)
+{
+	static const uint32_t kScaleUs[4] = { 2, 10, 100, 0 };
+	return kScaleUs[(cap >> 16) & 3] * ((cap >> 19) & 0x1F);
+}
+
+void S0ixStandby::l12Setup()
+{
+	l12Count = 0;
+	char buf[512]; size_t n = 0; buf[0] = 0;
+	for (uint32_t i = 0; i < pciCount && l12Count < kMaxL12; i++) {
+		PciRec &p = pci[i];
+		if (!p.dev || p.portType != 4 || !p.pcieCap) continue;            // root ports only
+		uint8_t sec = p.dev->configRead8(0x19);
+		if (!sec) continue;
+		int d = -1;
+		for (uint32_t j = 0; j < pciCount; j++)
+			if (pci[j].bus == sec && pci[j].slot == 0 && pci[j].fn == 0) { d = (int)j; break; }
+		if (d < 0) continue;
+		PciRec &e = pci[d];
+		const char *why = nullptr;
+		uint32_t pc = 0, dc = 0;
+		if (!p.l1ssCap || !e.l1ssCap || !e.pmCap || !e.pcieCap) why = "no L1 PM Substates";
+		else {
+			pc = p.dev->configRead32(p.l1ssCap + 4);
+			dc = e.dev->configRead32(e.l1ssCap + 4);
+			if (!(pc & dc & 0x01) || !(pc & dc & 0x10)) why = "PCI-PM L1.2 not supported on both ends";
+			else if (!(e.dev->configRead16(e.pcieCap + 0x10) & (1u << 8))) why = "CLKREQ# not enabled on the endpoint";
+		}
+		if (why) {
+			snCat(buf, sizeof(buf), n, snprintf(buf + n, sizeof(buf) - n, "%s%02x:%02x.%x -> %02x:00.0: %s",
+			      n ? "; " : "", p.bus, p.slot, p.fn, sec, why));
+			continue;
+		}
+		L12Link &l = l12[l12Count++];
+		l = L12Link {};
+		l.port = (uint8_t)i; l.ep = (uint8_t)d;
+		uint32_t cmrt = ((pc >> 8) & 0xFF) > ((dc >> 8) & 0xFF) ? ((pc >> 8) & 0xFF) : ((dc >> 8) & 0xFF);
+		uint32_t tpo = l12TPowerOnUs(pc) >= l12TPowerOnUs(dc) ? pc : dc;
+		l.ctl2 = (((tpo >> 19) & 0x1F) << 3) | ((tpo >> 16) & 3);
+		uint64_t ns = (2ULL + 4ULL + cmrt) * 1000ULL;
+		uint32_t scale = 0, value = (uint32_t)ns;
+		static const uint64_t kUnit[6] = { 1, 32, 1024, 32768, 1048576, 33554432 };
+		while (scale < 5 && ns > kUnit[scale] * 0x3FF) { scale++; value = (uint32_t)((ns + kUnit[scale] - 1) / kUnit[scale]); }
+		uint32_t th = (scale << 29) | ((value & 0x3FF) << 16);
+		l.ctl1Port = th | (cmrt << 8) | 0x01;
+		l.ctl1Dev = th | 0x01;
+		snCat(buf, sizeof(buf), n, snprintf(buf + n, sizeof(buf) - n,
+		      "%s%02x:%02x.%x -> %02x:00.0 %04x:%04x: armed (ctl1 port 0x%08x, device 0x%08x, ctl2 0x%02x, threshold %llu ns)",
+		      n ? "; " : "", p.bus, p.slot, p.fn, sec, e.vid, e.did, l.ctl1Port, l.ctl1Dev, l.ctl2, ns));
+	}
+	setProperty("PCI-PM L1.2 (sleep)", n ? buf : "no eligible root-port link");
+	LOG("L1.2 %s", n ? buf : "no eligible link");
+}
+
+void S0ixStandby::l12Apply()
+{
+	l12Applied = l12AlreadyOn = l12NotD3 = 0;
+	for (uint32_t i = 0; i < l12Count; i++) {
+		L12Link &l = l12[i];
+		l.active = false;
+		PciRec &p = pci[l.port], &e = pci[l.ep];
+		if (!p.dev || !e.dev) continue;
+		if ((e.dev->configRead16(e.pmCap + 4) & 3) != 3) { l12NotD3++; continue; }
+		uint32_t p1 = p.dev->configRead32(p.l1ssCap + 8), d1 = e.dev->configRead32(e.l1ssCap + 8);
+		if ((p1 & 1) && (d1 & 1)) { l12AlreadyOn++; continue; }
+		l.saved[0] = p1; l.saved[1] = p.dev->configRead32(p.l1ssCap + 0x0C);
+		l.saved[2] = d1; l.saved[3] = e.dev->configRead32(e.l1ssCap + 0x0C);
+		p.dev->configWrite32(p.l1ssCap + 0x0C, l.ctl2);
+		e.dev->configWrite32(e.l1ssCap + 0x0C, l.ctl2);
+		p.dev->configWrite32(p.l1ssCap + 8, l.ctl1Port);
+		e.dev->configWrite32(e.l1ssCap + 8, l.ctl1Dev);
+		l.active = true;
+		l12Applied++;
+	}
+	l12Ran = l12Count != 0;
+}
+
+void S0ixStandby::l12Restore()
+{
+	for (uint32_t i = l12Count; i-- > 0;) {
+		L12Link &l = l12[i];
+		if (!l.active) continue;
+		PciRec &p = pci[l.port], &e = pci[l.ep];
+		e.dev->configWrite32(e.l1ssCap + 8, l.saved[2]);   // disable, endpoint first
+		p.dev->configWrite32(p.l1ssCap + 8, l.saved[0]);
+		e.dev->configWrite32(e.l1ssCap + 0x0C, l.saved[3]);
+		p.dev->configWrite32(p.l1ssCap + 0x0C, l.saved[1]);
+		l.active = false;
+	}
 }

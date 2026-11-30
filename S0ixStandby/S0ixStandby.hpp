@@ -348,7 +348,20 @@ private:
 	};
 	PciRec pci[kMaxPci] {};
 	uint32_t pciCount {0};
-	bool pciDump {false};
+	bool pciDump {false}, pciScanned {false};
+	// -s0ixl12: PCI-PM L1.2 on root-port links for the halt (S0ixPci.cpp)
+	static constexpr uint32_t kMaxL12 = 6;
+	struct L12Link {
+		uint8_t port, ep;              // indexes into pci[]
+		uint32_t ctl1Port, ctl1Dev, ctl2, saved[4];
+		bool active;
+	};
+	L12Link l12[kMaxL12] {};
+	uint32_t l12Count {0}, l12Applied {0}, l12AlreadyOn {0}, l12NotD3 {0};
+	bool l12Enabled {false}, l12Ran {false};
+	void l12Setup();
+	void l12Apply();
+	void l12Restore();
 	void setupPciDump();
 	void pciCapture(PciRec &r);
 	void pciSleep();

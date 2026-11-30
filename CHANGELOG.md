@@ -1,6 +1,14 @@
 # Changelog
 
-## 0.6.2 (unreleased)
+## 0.6.3 (unreleased)
+
+- New `-s0ixl12` (opt-in): PCI-PM L1.2 on root-port links whose endpoint is
+  in D3hot at the Deep Idle sleep action, with Linux's `aspm_calc_l12_info()`
+  values; restored at wake. macOS never programs L1 PM Substates, which held
+  an RPL-H NVMe link (and the package) in PC3 (#7). Design and values by
+  vikenzo196 (S0ixSleep, BSD-3), re-implemented here.
+
+## 0.6.2 (2026-11-30)
 
 - **S0i3.0 on Tiger Lake** (HP 840 G8): `-s0ixishpm` with the TGL-LP ISH
   (8086:a0fc, now marked tested) took S0i3.0 from 0 to 97 % of SLP_S0 in a

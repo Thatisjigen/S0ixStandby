@@ -47,6 +47,8 @@
 //                          the PCH I219 (S0ixPci.cpp, #14)
 //              -s0ixpcidump  read-only PCIe link PM and PMC LTR report (S0ixPci.cpp)
 //              s0ixltrignore=N  PMC LTR_IGNORE |= N for the Deep Idle halt only
+//              -s0ixl12    PCI-PM L1.2 on eligible root-port links for the halt
+//                          (vikenzo196's S0ixSleep design, S0ixPci.cpp)
 //              s0ixishdelay=S   -s0ixishpm bring-up not before S s of uptime (30)
 //              (default)   AMT Serial-over-LAN (00:16.3) to D3hot for the Deep
 //                          Idle halt, back to D0 at wake (#13); -s0ixnosold3 off
@@ -362,6 +364,7 @@ bool S0ixStandby::start(IOService *provider)
 	lanS0ix = bootArg("-s0ixlans0ix");
 	lanPM = bootArg("-s0ixlanpm") || lanS0ix;
 	pciDump = bootArg("-s0ixpcidump");
+	l12Enabled = bootArg("-s0ixl12");
 	{ uint32_t m = 0; if (PE_parse_boot_argn("s0ixltrignore", &m, sizeof(m))) ltrIgnoreMask = m; }
 	{ uint32_t d = 0; if (PE_parse_boot_argn("s0ixishdelay", &d, sizeof(d)) && d <= 3600) ishDelayS = d; }
 	if (!solPM) setProperty("SOL PCI PM", "off (-s0ixnosold3)");
@@ -2208,7 +2211,7 @@ void S0ixStandby::battTimerFired(OSObject *owner, IOTimerEventSource *sender)
 		if (self->ishPM) self->setupIshPM();
 		if (self->solPM) self->setupSolPM();
 		if (self->lanPM) self->setupLanPM();
-		if (self->pciDump) self->setupPciDump();
+		if (self->pciDump || self->l12Enabled) self->setupPciDump();
 		self->publishLog();
 		sender->setTimeoutMS(60000);
 	}
@@ -2242,6 +2245,7 @@ void S0ixStandby::onSleep()
 	if (lastSleepType == kSleepTypeDeepIdle) solSleep();
 	if (lastSleepType == kSleepTypeDeepIdle) lanSleep(); else lanSleepValid = false;
 	if (lastSleepType == kSleepTypeDeepIdle) ltrIgnoreSleep();
+	if (lastSleepType == kSleepTypeDeepIdle && l12Enabled) l12Apply(); else l12Ran = false;
 	if (pciDump) pciSleep();
 	lpmSleepValid = false;
 	// The LPM registers sit in the same PMC page as the SLP_S0 counter only
@@ -2294,6 +2298,7 @@ void S0ixStandby::onWake()
 		rtcBlockCount++;
 	}
 	ltrIgnoreWake();
+	if (l12Enabled) l12Restore();
 	// Leave the EC GPE enable set: it is the EC's runtime GPE, which ACPI keeps
 	// enabled while awake anyway. Clearing it here (0.5.4 before this fix) could
 	// switch it off for the whole session when ACPI had already re-enabled it,
@@ -2493,6 +2498,12 @@ void S0ixStandby::publish()
 		publishPci("PCIe link PM (awake)", false);
 	}
 	publishLtr();
+	if (l12Enabled && l12Ran) {
+		char lb[128];
+		snprintf(lb, sizeof(lb), "%u link(s) set to PCI-PM L1.2 for the halt, %u already on, %u skipped (endpoint not in D3hot)",
+		         l12Applied, l12AlreadyOn, l12NotD3);
+		setProperty("PCI-PM L1.2 last sleep", lb);
+	}
 	if (ltrIgnoreMask && ltrIgnoreDone) {
 		char lb[96];
 		snprintf(lb, sizeof(lb), "LTR_IGNORE 0x%08x -> 0x%08x for the halt, restored at wake", ltrIgnoreSaved, ltrIgnoreHalt);

@@ -57,12 +57,7 @@ overnight, 3 h / 6 h / 14.5 h battery sleeps).
 
 ## 0.6.x candidates
 
-- PCI-PM L1.2 for the halt (opt-in, #7 vikenzo196): on top of
-  `-s0ixpcidump`, set L1SS Control 1 bit 0 (PCI-PM L1.2) on both ends of a
-  link whose endpoint is in D3hot, with T_POWER_ON / Common_Mode_Restore /
-  LTR L1.2 threshold computed like Linux `aspm_calc_l12_info()`; restore at
-  wake. Reported PC3 -> PC10 on an RPL-H NVMe link (00:06.0). Credit as
-  co-author if their code is used. Needs `-s0ixpcidump` data first.
+- PCI-PM L1.2 for the halt: done in 0.6.3 (`-s0ixl12`).
 - `-s0ixmaskgpe` / GPE arming for GPIO-routed GPEs (#9): re-implement
   ann0see's diagnostic on main (pad lookup via the DSDT's `GMXG`/`GINF`/
   `GGPE`/`GADR`, `\_SB` scope without relying on `LID0`). Only once a
