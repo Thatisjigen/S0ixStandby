@@ -34,7 +34,7 @@ BATT_STATE=/var/tmp/s0ix-test-batt
 out() { tee -a "$LOG"; }
 hdr() { printf '\n== %s  (%s)\n' "$1" "$(date '+%Y-%m-%d %H:%M:%S')" | out; }
 prop() { ioreg -rd1 -c S0ixStandby -w0 | sed -n "s/^ *\"$1\" = //p" | head -1; }
-boot_time() { sysctl -n kern.boottime | sed -E 's/.*sec = ([0-9]+).*/\1/'; }
+boot_time() { sysctl -n kern.boottime | sed -E 's/^[^0-9]*([0-9]+).*/\1/'; }   # "{ sec = N, usec = M } ..." -> N
 
 raw_batt() {   # current mAh, max mAh, mV
 	ioreg -rn AppleSmartBattery | awk -F' = ' '
