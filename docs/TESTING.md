@@ -179,6 +179,22 @@ remove candidates one at a time (VoodooI2C first if the touchpad may be
 polling) and repeat the diff; or boot Linux, run `rtcwake -m freeze -s 60`
 and read `/sys/kernel/debug/pmc_core/substate_status_registers` and `ltr_show`.
 
+### The usual checks in one script
+
+`sudo bash macos/s0ix-test.sh <command>` (log: `s0ix-test-<date>.log`):
+
+| Command | Does |
+|---|---|
+| `quick` | after a wake: SLP_S0, LPM substates, C-states, GPU reset, wake source, last sleep/wake, new reports this boot |
+| `sleep [secs]` | one RTC sleep (default 120 s), then `quick` and the raw battery drop |
+| `batt start` / `batt stop` | raw capacity before closing the lid and after opening it: mAh, %/h, ~W |
+| `night` | the last user sleep: length, dark wakes, gauge drop, then `quick` |
+| `pci` | the `-s0ixpcidump` report (PCIe link PM, PMC LTR at halt) |
+| `gpu [since]` | GPU stalls, restarts, panics since boot or a time |
+| `stall` | at a GPU stall, before restarting: WhateverXe state, display power, recent events, to a file |
+| `wifi [time]` | Wi-Fi reconnect timeline after the last wake |
+| `all` | `quick` + `pci` + `gpu` |
+
 ### Repeated sleeps
 
 `sudo bash macos/sleep-loop.sh 240 5 60` sleeps 5 times for 240 s (RTC wake)

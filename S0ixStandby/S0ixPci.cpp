@@ -108,8 +108,10 @@ size_t S0ixStandby::pciFormat(const PciRec &r, bool atSleep, char *out, size_t c
 	if (pmcsr != 0xFFFF) dstate[1] = (char)('0' + (pmcsr & 3));
 	snCat(out, cap, n, snprintf(out + n, cap - n, "%02x:%02x.%x %04x:%04x%s %s, ASPM %s, CLKREQ %s",
 	      r.bus, r.slot, r.fn, r.vid, r.did,
-	      r.portType == 4 ? " (root port)" : r.client ? "" : " (no driver)",
+	      r.portType == 4 ? " (root port)" : r.portType == 9 ? (r.client ? " (integrated)" : " (integrated, no driver)")
+	                       : r.client ? "" : " (no driver)",
 	      dstate, kAspm[lnk & 3], (lnk & (1u << 8)) ? "on" : "off"));
+	if (r.portType == 9) return n;   // root-complex integrated: no link, nothing more to show
 	if (r.devCap2 & (1u << 11))
 		snCat(out, cap, n, snprintf(out + n, cap - n, ", LTR %s", (r.devCtl2 & (1u << 10)) ? "on" : "off"));
 	if (r.l1ssCap) {
@@ -232,11 +234,8 @@ void S0ixStandby::publishLtr()
 	uint32_t ign = at(kLtrIgnoreOff);
 	snprintf(line, sizeof(line), "LTR_IGNORE 0x%08x", ign);
 	if (OSString *s = OSString::withCString(line)) { arr->setObject(s); s->release(); }
-	ltrDecode(at(kLtrCurPlt), dec, sizeof(dec));
-	snprintf(line, sizeof(line), "CURRENT_PLATFORM 0x%08x: %s", at(kLtrCurPlt), dec);
-	if (OSString *s = OSString::withCString(line)) { arr->setObject(s); s->release(); }
-	ltrDecode(at(kLtrAggr), dec, sizeof(dec));
-	snprintf(line, sizeof(line), "AGGREGATED_SYSTEM 0x%08x: %s", at(kLtrAggr), dec);
+	// Raw only: these two don't use the per-IP LTR encoding throughout.
+	snprintf(line, sizeof(line), "CURRENT_PLATFORM 0x%08x, AGGREGATED_SYSTEM 0x%08x (raw)", at(kLtrCurPlt), at(kLtrAggr));
 	if (OSString *s = OSString::withCString(line)) { arr->setObject(s); s->release(); }
 	for (uint32_t i = 0; i < count; i++) {
 		uint32_t v = at(map[i].off);

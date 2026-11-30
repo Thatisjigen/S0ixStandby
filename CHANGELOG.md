@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.6.0 (unreleased)
+## 0.6.1 (unreleased)
+
+- New `macos/s0ix-test.sh`: the usual checks as subcommands (`quick`,
+  `sleep`, `batt start|stop`, `night`, `pci`, `gpu`, `stall`, `wifi`, `all`);
+  see TESTING.md.
+- `-s0ixpcidump`: root-complex integrated devices (iGPU, VMD, telemetry)
+  marked `(integrated)` instead of showing a meaningless `ASPM off`;
+  `CURRENT_PLATFORM` / `AGGREGATED_SYSTEM` LTR printed raw (they don't use
+  the per-IP encoding throughout).
+
+## 0.6.0 (2026-11-30)
 
 Stable baseline for Tiger Lake: on the HP EliteBook 840 G8 with a WhateverXe
 build carrying the retained-CSB fix (WhateverXe #203), 20/20 scripted
