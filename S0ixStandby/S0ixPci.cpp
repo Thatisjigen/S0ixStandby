@@ -74,21 +74,27 @@ void S0ixStandby::setupPciDump()
 		if (!dev) continue;
 		uint32_t id = dev->configRead32(kIOPCIConfigVendorID);
 		if (id == 0xFFFFFFFF) continue;
-		UInt8 pcie = 0;
-		if (!dev->findPCICapability(kIOPCIPCIExpressCapability, &pcie) || !pcie) continue;
+		UInt8 pcie = 0, pmc = 0;
+		if (!dev->findPCICapability(kIOPCIPCIExpressCapability, &pcie)) pcie = 0;
+		if (!dev->findPCICapability(kIOPCIPowerManagementCapability, &pmc)) pmc = 0;
+		// PCI Express functions, plus PCI functions with power management
+		// (e.g. the TCSS xHCI / Thunderbolt DMA at 00:0d.x have no PCIe capability).
+		if (!pcie && !pmc) continue;
 		PciRec &r = pci[pciCount++];
 		dev->retain();
 		r.dev = dev;
 		r.vid = (uint16_t)id; r.did = (uint16_t)(id >> 16);
 		r.bus = dev->getBusNumber(); r.slot = dev->getDeviceNumber(); r.fn = dev->getFunctionNumber();
 		r.pcieCap = pcie;
-		UInt8 pm = 0;
-		r.pmCap = dev->findPCICapability(kIOPCIPowerManagementCapability, &pm) ? pm : 0;
-		r.portType = (uint8_t)((dev->configRead16(pcie + 2) >> 4) & 0xF);
-		IOByteCount off = 0;
-		r.l1ssCap = dev->extendedFindPCICapability((UInt32)kIOPCIExpressL1PMSubstatesCapability, &off) ? (uint16_t)off : 0;
-		off = 0;
-		r.ltrCap = dev->extendedFindPCICapability((UInt32)kIOPCIExpressLatencyTolerenceReportingCapability, &off) ? (uint16_t)off : 0;
+		r.pmCap = pmc;
+		r.portType = pcie ? (uint8_t)((dev->configRead16(pcie + 2) >> 4) & 0xF) : 0xFF;
+		r.l1ssCap = r.ltrCap = 0;
+		if (pcie) {
+			IOByteCount off = 0;
+			r.l1ssCap = dev->extendedFindPCICapability((UInt32)kIOPCIExpressL1PMSubstatesCapability, &off) ? (uint16_t)off : 0;
+			off = 0;
+			r.ltrCap = dev->extendedFindPCICapability((UInt32)kIOPCIExpressLatencyTolerenceReportingCapability, &off) ? (uint16_t)off : 0;
+		}
 		r.client = dev->getClient() != nullptr;
 	}
 	it->release();
@@ -106,6 +112,11 @@ size_t S0ixStandby::pciFormat(const PciRec &r, bool atSleep, char *out, size_t c
 	uint32_t c1 = atSleep ? r.l1ssCtl1Sleep : r.l1ssCtl1;
 	char dstate[4] = { 'D', '?', 0, 0 };
 	if (pmcsr != 0xFFFF) dstate[1] = (char)('0' + (pmcsr & 3));
+	if (!r.pcieCap) {   // conventional PCI function (no link): power state only
+		snCat(out, cap, n, snprintf(out + n, cap - n, "%02x:%02x.%x %04x:%04x (integrated%s) %s",
+		      r.bus, r.slot, r.fn, r.vid, r.did, r.client ? "" : ", no driver", dstate));
+		return n;
+	}
 	snCat(out, cap, n, snprintf(out + n, cap - n, "%02x:%02x.%x %04x:%04x%s %s, ASPM %s, CLKREQ %s",
 	      r.bus, r.slot, r.fn, r.vid, r.did,
 	      r.portType == 4 ? " (root port)" : r.portType == 9 ? (r.client ? " (integrated)" : " (integrated, no driver)")

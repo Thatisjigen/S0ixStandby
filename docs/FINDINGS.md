@@ -635,8 +635,15 @@ S0i3.0, macOS missed three S0i3.0 requirements:
 - CNVi is not among the differences (§14).
 
 Result: S0i3.0 96.5 % of a 60-min battery sleep (~0.97 W vs ~1.12 W in
-S0i2.0) and 97.6 % of a 5 h sleep on AC, audio fine after wake. Not yet
-tried on Tiger Lake (HP ISH 8086:a0fc).
+S0i2.0) and 97.6 % of a 5 h sleep on AC, audio fine after wake.
+
+**Tiger Lake (HP 840 G8, 2026-11-30):** the ISH alone was missing. Apple's
+HDA driver on TGL already leaves `PGCTL` = 0 and `CGCTL` = `0x00FB09FF`, so
+`-s0ixhdapm` changes nothing there; CNVi stays in the halt list without
+blocking. With `-s0ixishpm s0ixishdelay=240` the ISH (8086:a0fc) came up
+(`FWSTS 0x0240f83b`) and a 5-min battery sleep gave S0i2.0 8.8 s, **S0i3.0
+288.4 s** (97 % of SLP_S0, 99.3 % of the sleep), against 0 s S0i3.0 without
+it. Power difference over a long sleep: still to measure.
 
 ## Still to capture
 

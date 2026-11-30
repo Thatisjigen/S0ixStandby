@@ -61,7 +61,7 @@ cmd_quick() {
 	hdr "quick"
 	{
 	echo "kexts: $(kextstat 2>/dev/null | grep -Eo '(S0ixStandby|WhateverXe) \([0-9.]+\)' | tr '\n' ' ')"
-	bash "$HERE/s0ix-status.sh" 2>/dev/null | grep -E 'S0ix \(SLP_S0\)|Asleep \(TSC\)|"Last LPM substates"|"Last C-state percent"|GPU reset =|retained-GT hook \(|"Last wake source"|"Sleep count"|"Last SLP_S0 blockers at halt"|"LAN PCI power state"|"LTR ignore last sleep"'
+	bash "$HERE/s0ix-status.sh" 2>/dev/null | grep -E 'S0ix \(SLP_S0\)|Asleep \(TSC\)|"Last LPM substates"|"Last C-state percent"|GPU reset =|retained-GT hook \(|"Last wake source"|"Sleep count"|"Last SLP_S0 blockers at halt"|"LAN PCI power state"|"LTR ignore last sleep"|"ISH PCI|"HDA PCI power state"'
 	echo "last sleep/wake:"
 	pmset -g log | grep -E "Entering Sleep|Wake from|DarkWake from" | tail -3 | sed 's/^/  /'
 	echo "new reports this boot:"

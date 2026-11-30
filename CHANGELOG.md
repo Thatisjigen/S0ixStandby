@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.6.1 (unreleased)
+## 0.6.2 (unreleased)
+
+- **S0i3.0 on Tiger Lake** (HP 840 G8): `-s0ixishpm` with the TGL-LP ISH
+  (8086:a0fc, now marked tested) took S0i3.0 from 0 to 97 % of SLP_S0 in a
+  5-min battery sleep; HDA needed nothing there (FINDINGS §15).
+- `-s0ixpcidump`: also lists PCI functions without a PCI Express capability
+  that have power management (power state only), e.g. the TCSS xHCI and
+  Thunderbolt DMA at 00:0d.x (#7, the E16's 400 ms TCSS wakes). Up to 64
+  functions.
+- `s0ix-test.sh quick`: also shows `ISH PCI PM` / `ISH PCI power state` and
+  `HDA PCI power state`.
+
+## 0.6.1 (2026-11-30)
 
 - New `macos/s0ix-test.sh`: the usual checks as subcommands (`quick`,
   `sleep`, `batt start|stop`, `night`, `pci`, `gpu`, `stall`, `wifi`, `all`);

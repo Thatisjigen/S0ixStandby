@@ -336,7 +336,7 @@ private:
 	void ishWake();
 
 	// -s0ixpcidump (S0ixPci.cpp): PCIe link power state per function, read-only
-	static constexpr uint32_t kMaxPci = 48;
+	static constexpr uint32_t kMaxPci = 64;
 	struct PciRec {
 		IOPCIDevice *dev;
 		uint16_t vid, did, pmcsr, lnkCtl, devCtl2, pmSleep, lnkCtlSleep;

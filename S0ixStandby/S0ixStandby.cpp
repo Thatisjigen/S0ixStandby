@@ -1234,7 +1234,8 @@ void S0ixStandby::setupIshPM()
 		uint32_t id = dev->configRead32(kIOPCIConfigVendorID);
 		if ((id & 0xFFFFu) != 0x8086u) continue;
 		// Known ISH functions with the same ISHTP IPC (Linux intel-ish-ipc):
-		// tested on ADL-P 51fc; TGL-LP a0fc, TGL-H 43fc, ADL-N 54fc, ADL-S/RPL-S 7af8 untested.
+		// tested on ADL-P 51fc and TGL-LP a0fc (S0i3.0 on the HP 840 G8);
+		// TGL-H 43fc, ADL-N 54fc, ADL-S/RPL-S 7af8 untested.
 		uint16_t did = (uint16_t)(id >> 16);
 		if (did != 0x51FC && did != 0xA0FC && did != 0x43FC && did != 0x54FC && did != 0x7AF8) {
 			char nb[96];
