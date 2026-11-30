@@ -46,7 +46,9 @@ a sleep/wake sequence diagram.
 |---|---|
 | `acpi/SSDT-DEEPIDLE` | Defines `\_SB.LPS0` and `\_GPE.LXEN` (Darwin only). AppleACPIPlatform then publishes `IOPMDeepIdleSupported`, and macOS sleeps with type 7 (Deep Idle, XNU `acpi_idle_kernel()`) instead of ACPI S3 |
 | `acpi/SSDT-LIDWAKE` | Experimental, per machine: gives the lid device a `_PRW` on the EC's GPE so opening the lid wakes from Deep Idle. **Not for the HP 840 G8** (lid/EC dark wakes lead to the `GFX0()` hang, on AC and battery); for machines whose graphics driver survives dark-wake re-sleeps |
+| `acpi/SSDT-PBTN-PRW0` | Optional, firmware-specific: power-button wake through the EC's GPE for an ACPI control-method button (`PNP0C0C`) whose `_PRW` macOS doesn't arm for Deep Idle. Tested on the Dell Latitude 3420 (agostino64). See [Power-button wake](docs/PBTN-PRW0.md) for applicability, adaptation and testing |
 | `acpi/SSDT-BATFULL` | Optional, per machine: reports the battery as full when the EC stops charging just short of full on AC, which otherwise makes macOS dark-wake every ~5 min ([BATTERY-FULL](docs/BATTERY-FULL.md)). Needs a `_BST` → `XBST` rename (`tools/find-bst.py`) |
+| `DeepIdleInputWake.kext` | Optional Lilu companion plugin (agostino64, based on rodgod-rr's Dell G15 work): wake from Deep Idle with the internal **PS/2 keyboard** (VoodooPS2) or an **I2C-HID trackpad** (VoodooI2C), which signal through IOAPIC interrupts that macOS masks for the halt. Separate kext; S0ixStandby itself stays plain IOKit. See [DeepIdleInputWake](DeepIdleInputWake/README.md) |
 | `S0ixStandby.kext` | Plain IOKit (no Lilu). Matches `PNP0D80`; calls the LPS0 `_DSM` (Intel / Microsoft / AMD) display-off + entry before the CPUs halt and exit + display-on after wake; resets an Intel Gen11/12 iGPU at wake if it kept its state; measures every sleep (SLP_S0 counter from ACPI LPIT, C-state MSRs, PCH power gating) |
 
 ## Install (USB-stick EFI first)
@@ -73,6 +75,15 @@ XCPM stops at core C6 in Deep Idle; with Ice Lake it reaches C10
 
 **WhateverXe users:** acceleration works across sleep from 0.4.0 on; remove
 `-wex-noaccel`.
+
+### Waking from Deep Idle: power button, lid, keyboard
+
+| Source | How it wakes | What to use |
+|---|---|---|
+| Power button, fixed feature (`Power button = fixed feature`) | `PM1_EN.PWRBTN_EN` | nothing (HP 840 G8), or `-s0ixpwrbtnwake` if `PM1_EN during halt` shows it off |
+| Power button, control method (`PNP0C0C`) | a GPE from its `_PRW`, which macOS may not arm for S0 | [`SSDT-PBTN-PRW0`](docs/PBTN-PRW0.md), adapted to the machine (Dell Latitude 3420; #9 has the same `_PRW` on a 5540) |
+| Lid | usually an EC event | [`SSDT-LIDWAKE`](acpi/SSDT-LIDWAKE.dsl) or a `PRW0` on the lid device; not on the 840 G8 |
+| Keyboard (PS/2), trackpad (I2C-HID) | IOAPIC interrupts, masked by macOS for the halt | [`DeepIdleInputWake.kext`](DeepIdleInputWake/README.md) |
 
 ### Recommended setup (Tiger Lake + WhateverXe)
 

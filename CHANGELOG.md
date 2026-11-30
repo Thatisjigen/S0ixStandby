@@ -1,6 +1,24 @@
 # Changelog
 
-## 0.6.5 (unreleased)
+## 0.6.6 (unreleased)
+
+Two contributions by agostino64 (Dell Latitude 3420, Tiger Lake-U):
+
+- New `acpi/SSDT-PBTN-PRW0` and [docs/PBTN-PRW0.md](docs/PBTN-PRW0.md)
+  (#18): power-button wake from Deep Idle for an ACPI control-method button
+  whose `_PRW` GPE macOS doesn't arm for S0, by adding a `PRW0` on the EC's
+  GPE. Firmware-specific; the guide covers verifying and adapting it.
+- New `DeepIdleInputWake.kext` (#17): optional Lilu companion plugin for
+  keyboard (VoodooPS2) and I2C-HID trackpad (VoodooI2C) wake from Deep
+  Idle. Re-enables the 8042 keyboard and the trackpad's GPIO pin for the
+  halt and reopens their IOAPIC lines after AppleACPIPlatform masks them;
+  detection at runtime, boot-arg overrides, `-diwoff`. Based on rodgod-rr's
+  Dell G15 implementation (WhateverXe #80). Built by CI as its own artifact
+  and attached to releases.
+- README: "Waking from Deep Idle" table (power button, lid, keyboard).
+- `.gitignore`: `s0ix-test-*.log`, `s0ix-stall-*.txt` (machine data).
+
+## 0.6.5 (2026-11-30)
 
 Review of `-s0ixl12` / `-s0ixclkpm` against Linux `drivers/pci/pcie/aspm.c`:
 

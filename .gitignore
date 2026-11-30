@@ -18,8 +18,11 @@ DerivedData/
 
 # Build dependencies (cloned by CI)
 MacKernelSDK/
+Lilu/
 sleep-power-*.log
 wake-report-*.txt
 pmc-diff-*/
 sleep-loop-*.log
+s0ix-test-*.log
+s0ix-stall-*.txt
 tools/pmtel
