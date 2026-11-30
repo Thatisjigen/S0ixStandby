@@ -1,6 +1,22 @@
 # Changelog
 
-## 0.6.4 (unreleased)
+## 0.6.5 (unreleased)
+
+Review of `-s0ixl12` / `-s0ixclkpm` against Linux `drivers/pci/pcie/aspm.c`:
+
+- Every `-s0ixl12` link now follows Linux's order, not only `-s0ixclkpm`
+  links: ASPM L1 off (endpoint first) and the L1.2 enables off while
+  T_POWER_ON, Common_Mode_Restore and the LTR_L1.2 threshold change (PCIe
+  r6.0 5.5.4), enables back upstream first, ASPM back upstream first.
+- L1 PM Substates Control 1/2 are changed field by field (read-modify-write);
+  before, Control 1 was written whole, which cleared any other L1 substate
+  enables for the halt.
+- At wake `LnkCtl` is restored port first (re-enabling ASPM upstream first);
+  0.6.4 wrote the endpoint first.
+- `-s0ixclkpm` only admits single-function endpoints: Clock PM must match on
+  all functions of a device, and only function 0 is programmed.
+
+## 0.6.4 (2026-11-30)
 
 - New `-s0ixclkpm` (opt-in, with `-s0ixl12`): macOS never sets LnkCtl
   *Enable Clock Power Management* (CLKREQ#), so `-s0ixl12` skipped links
