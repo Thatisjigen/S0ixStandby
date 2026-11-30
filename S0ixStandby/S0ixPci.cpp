@@ -1,0 +1,478 @@
+//
+//  S0ixPci.cpp
+//  S0ixStandby — PCIe link power, PMC LTR and the Intel I219 S0ix flow.
+//
+//    -s0ixpcidump     read-only: for every PCI Express function, link ASPM
+//                     and CLKREQ (LnkCtl), LTR enable (DevCtl2), L1 PM
+//                     substates control, LTR max latencies and PMCSR, awake
+//                     (about 30 s after boot) and at the Deep Idle sleep
+//                     action. Also the PMC's per-IP LTR registers (PWRM
+//                     0x1B60..., what Linux shows in pmc_core/ltr_show) right
+//                     before the halt, on TGL / ADL / RPL.
+//    s0ixltrignore=N  opt-in: OR bit mask N into the PMC's LTR_IGNORE
+//                     register (PWRM 0x1B0C) for the Deep Idle halt only and
+//                     restore it at wake. Bit = index in Linux's ltr_show
+//                     list (e.g. bit 8 = SOUTHPORT_C = root ports 00:1d.x).
+//                     Only for devices that are idle during sleep.
+//    -s0ixlans0ix     opt-in (implies -s0ixlanpm): Linux e1000e's S0ix entry
+//                     flow for the PCH-integrated Intel I219 (00:1f.6) at the
+//                     sleep action and its exit flow at the wake action
+//                     (e1000e netdev.c e1000e_s0ix_entry_flow/_exit_flow).
+//
+//  SPDX-License-Identifier: BSD-3-Clause
+//
+
+#include "S0ixStandby.hpp"
+
+#include <IOKit/IOLib.h>
+
+#define LOG(fmt, ...)  s0ixLog(fmt, ##__VA_ARGS__)
+
+static inline void snCat(char *buf, size_t cap, size_t &n, int r)
+{
+	if (r > 0) n += (size_t)r;
+	if (n >= cap) n = cap - 1;
+	(void)buf;
+}
+
+// ---------------------------------------------------------------------------
+// -s0ixpcidump
+// ---------------------------------------------------------------------------
+
+void S0ixStandby::pciCapture(PciRec &r)
+{
+	r.valid = false;
+	if (!r.dev) return;
+	IOPCIDevice *d = r.dev;
+	r.pmcsr = r.pmCap ? d->configRead16(r.pmCap + 4) : 0xFFFF;
+	if (r.pmcsr == 0xFFFF && d->configRead32(kIOPCIConfigVendorID) == 0xFFFFFFFF) return;
+	if (r.pcieCap) {
+		r.lnkCap = d->configRead32(r.pcieCap + 0x0C);
+		r.lnkCtl = d->configRead16(r.pcieCap + 0x10);
+		r.devCap2 = d->configRead32(r.pcieCap + 0x24);
+		r.devCtl2 = d->configRead16(r.pcieCap + 0x28);
+	}
+	if (r.l1ssCap) {
+		r.l1ssCapReg = d->configRead32(r.l1ssCap + 4);
+		r.l1ssCtl1 = d->configRead32(r.l1ssCap + 8);
+		r.l1ssCtl2 = d->configRead32(r.l1ssCap + 0x0C);
+	}
+	if (r.ltrCap) r.ltrMax = d->configRead32(r.ltrCap + 4);
+	r.valid = true;
+}
+
+void S0ixStandby::setupPciDump()
+{
+	if (!pciDump || pciCount) return;
+	OSDictionary *match = serviceMatching("IOPCIDevice");
+	OSIterator *it = match ? getMatchingServices(match) : nullptr;
+	OSSafeReleaseNULL(match);
+	if (!it) return;
+	while (OSObject *o = it->getNextObject()) {
+		if (pciCount >= kMaxPci) break;
+		IOPCIDevice *dev = OSDynamicCast(IOPCIDevice, o);
+		if (!dev) continue;
+		uint32_t id = dev->configRead32(kIOPCIConfigVendorID);
+		if (id == 0xFFFFFFFF) continue;
+		UInt8 pcie = 0;
+		if (!dev->findPCICapability(kIOPCIPCIExpressCapability, &pcie) || !pcie) continue;
+		PciRec &r = pci[pciCount++];
+		dev->retain();
+		r.dev = dev;
+		r.vid = (uint16_t)id; r.did = (uint16_t)(id >> 16);
+		r.bus = dev->getBusNumber(); r.slot = dev->getDeviceNumber(); r.fn = dev->getFunctionNumber();
+		r.pcieCap = pcie;
+		UInt8 pm = 0;
+		r.pmCap = dev->findPCICapability(kIOPCIPowerManagementCapability, &pm) ? pm : 0;
+		r.portType = (uint8_t)((dev->configRead16(pcie + 2) >> 4) & 0xF);
+		IOByteCount off = 0;
+		r.l1ssCap = dev->extendedFindPCICapability((UInt32)kIOPCIExpressL1PMSubstatesCapability, &off) ? (uint16_t)off : 0;
+		off = 0;
+		r.ltrCap = dev->extendedFindPCICapability((UInt32)kIOPCIExpressLatencyTolerenceReportingCapability, &off) ? (uint16_t)off : 0;
+		r.client = dev->getClient() != nullptr;
+	}
+	it->release();
+	for (uint32_t k = 0; k < pciCount; k++) pciCapture(pci[k]);
+	publishPci("PCIe link PM (awake)", false);
+}
+
+// One line per function: what lspci -vvv shows as LnkCtl / DevCtl2 / L1SubCtl1.
+size_t S0ixStandby::pciFormat(const PciRec &r, bool atSleep, char *out, size_t cap)
+{
+	size_t n = 0;
+	static const char *const kAspm[4] = { "off", "L0s", "L1", "L0s+L1" };
+	uint16_t pmcsr = atSleep ? r.pmSleep : r.pmcsr;
+	uint16_t lnk = atSleep ? r.lnkCtlSleep : r.lnkCtl;
+	uint32_t c1 = atSleep ? r.l1ssCtl1Sleep : r.l1ssCtl1;
+	char dstate[4] = { 'D', '?', 0, 0 };
+	if (pmcsr != 0xFFFF) dstate[1] = (char)('0' + (pmcsr & 3));
+	snCat(out, cap, n, snprintf(out + n, cap - n, "%02x:%02x.%x %04x:%04x%s %s, ASPM %s, CLKREQ %s",
+	      r.bus, r.slot, r.fn, r.vid, r.did,
+	      r.portType == 4 ? " (root port)" : r.client ? "" : " (no driver)",
+	      dstate, kAspm[lnk & 3], (lnk & (1u << 8)) ? "on" : "off"));
+	if (r.devCap2 & (1u << 11))
+		snCat(out, cap, n, snprintf(out + n, cap - n, ", LTR %s", (r.devCtl2 & (1u << 10)) ? "on" : "off"));
+	if (r.l1ssCap) {
+		snCat(out, cap, n, snprintf(out + n, cap - n,
+		      ", L1SS cap 0x%08x ctl1 0x%08x [ASPM L1.1 %s L1.2 %s, PCI-PM L1.1 %s L1.2 %s] ctl2 0x%08x",
+		      r.l1ssCapReg, c1, (c1 & 8) ? "on" : "off", (c1 & 4) ? "on" : "off",
+		      (c1 & 2) ? "on" : "off", (c1 & 1) ? "on" : "off", r.l1ssCtl2));
+	}
+	if (r.ltrCap)
+		snCat(out, cap, n, snprintf(out + n, cap - n, ", LTR max snoop 0x%04x no-snoop 0x%04x",
+		      r.ltrMax & 0xFFFF, r.ltrMax >> 16));
+	return n;
+}
+
+void S0ixStandby::publishPci(const char *key, bool atSleep)
+{
+	OSArray *arr = OSArray::withCapacity(pciCount ? pciCount : 1);
+	if (!arr) return;
+	char line[320];
+	for (uint32_t k = 0; k < pciCount; k++) {
+		const PciRec &r = pci[k];
+		if (atSleep ? !r.sleepValid : !r.valid) continue;
+		pciFormat(r, atSleep, line, sizeof(line));
+		if (OSString *s = OSString::withCString(line)) { arr->setObject(s); s->release(); }
+	}
+	setProperty(key, arr);
+	arr->release();
+}
+
+// Sleep action: after d3Enter / LAN / SOL, i.e. the state the halt will see.
+void S0ixStandby::pciSleep()
+{
+	for (uint32_t k = 0; k < pciCount; k++) {
+		PciRec &r = pci[k];
+		r.sleepValid = false;
+		if (!r.dev) continue;
+		r.pmSleep = r.pmCap ? r.dev->configRead16(r.pmCap + 4) : 0xFFFF;
+		r.lnkCtlSleep = r.pcieCap ? r.dev->configRead16(r.pcieCap + 0x10) : 0;
+		r.l1ssCtl1Sleep = r.l1ssCap ? r.dev->configRead32(r.l1ssCap + 8) : 0;
+		r.sleepValid = true;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// PMC per-IP LTR (read at the quiesce action) and s0ixltrignore
+// ---------------------------------------------------------------------------
+// The LTR registers live in the same 4 KB PMC page as the SLP_S0 counter
+// when that counter is PWRM+0x193C (TGL / ADL-P / RPL-P). Names and order
+// follow Linux intel_pmc_core cnp_ltr_show_map (TGL) / adl_ltr_show_map
+// (ADL, RPL); the index in that list is also the LTR_IGNORE bit.
+
+struct LtrName { const char *name; uint16_t off; };
+static const LtrName kLtrTgl[] = {
+	{"SOUTHPORT_A", 0x1B60}, {"SOUTHPORT_B", 0x1B64}, {"SATA", 0x1B68}, {"GIGABIT_ETHERNET", 0x1B6C},
+	{"XHCI", 0x1B70}, {"Reserved", 0x1B74}, {"ME", 0x1B78}, {"EVA", 0x1B7C}, {"SOUTHPORT_C", 0x1B80},
+	{"HD_AUDIO", 0x1B84}, {"CNV", 0x1BF0}, {"LPSS", 0x1B8C}, {"SOUTHPORT_D", 0x1B94},
+	{"SOUTHPORT_E", 0x1B98}, {"CAMERA", 0x1B90}, {"ESPI", 0x1B9C}, {"SCC", 0x1BA0}, {"ISH", 0x1BA4},
+	{"UFSX2", 0x1BF8}, {"EMMC", 0x1BF4}, {"WIGIG", 0x1BFC}, {"THC0", 0x1C04}, {"THC1", 0x1C08},
+};
+static const LtrName kLtrAdl[] = {
+	{"SOUTHPORT_A", 0x1B60}, {"SOUTHPORT_B", 0x1B64}, {"SATA", 0x1B68}, {"GIGABIT_ETHERNET", 0x1B6C},
+	{"XHCI", 0x1B70}, {"SOUTHPORT_F", 0x1C00}, {"ME", 0x1B78}, {"SATA1", 0x1B7C}, {"SOUTHPORT_C", 0x1B80},
+	{"HD_AUDIO", 0x1B84}, {"CNV", 0x1BF0}, {"LPSS", 0x1B8C}, {"SOUTHPORT_D", 0x1B94},
+	{"SOUTHPORT_E", 0x1B98}, {"SATA2", 0x1B90}, {"ESPI", 0x1B9C}, {"SCC", 0x1BA0}, {"ISH", 0x1BA4},
+	{"UFSX2", 0x1BF8}, {"EMMC", 0x1BF4}, {"WIGIG", 0x1BFC}, {"THC0", 0x1C04}, {"THC1", 0x1C08},
+	{"SOUTHPORT_G", 0x1B74},
+};
+static const uint32_t kLtrIgnoreOff = 0x1B0C, kLtrCurPlt = 0x1B50, kLtrAggr = 0x1B54;
+static const uint32_t kLtrFirst = 0x1B00, kLtrWords = (0x1C10 - 0x1B00) / 4;
+
+static const LtrName *ltrMap(uint32_t model, uint32_t &count)
+{
+	if (model == 0x8C || model == 0x8D) { count = sizeof(kLtrTgl) / sizeof(kLtrTgl[0]); return kLtrTgl; }
+	if (model == 0x9A || model == 0xBA) { count = sizeof(kLtrAdl) / sizeof(kLtrAdl[0]); return kLtrAdl; }
+	count = 0;
+	return nullptr;
+}
+
+bool S0ixStandby::ltrPageOk() const
+{
+	uint32_t c = 0;
+	return counterPage && (counterAddr & 0xFFFu) == 0x93Cu && ltrMap(cpuModel, c) != nullptr;
+}
+
+// Quiesce action (interrupts off): MMIO reads only.
+void S0ixStandby::ltrCaptureHalt()
+{
+	ltrHaltValid = false;
+	if (!pciDump || !ltrPageOk()) return;
+	for (uint32_t i = 0; i < kLtrWords; i++) ltrAtHalt[i] = counterPage[(kLtrFirst - 0x1000u) / 4u + i];
+	ltrHaltValid = true;
+}
+
+static void ltrDecode(uint32_t v, char *out, size_t cap)
+{
+	auto one = [](uint32_t h, char *o, size_t c) {
+		uint32_t val = h & 0x3FF, scale = (h >> 10) & 7;
+		uint64_t ns = val;
+		for (uint32_t i = 0; i < scale && i < 6; i++) ns *= 32;
+		if (scale > 5) { snprintf(o, c, "invalid scale"); return; }
+		if (ns >= 1000000) snprintf(o, c, "%llu.%03llu ms%s", ns / 1000000, (ns / 1000) % 1000, (h & 0x8000) ? " req" : "");
+		else snprintf(o, c, "%llu us%s", ns / 1000, (h & 0x8000) ? " req" : "");
+	};
+	char a[32], b[32];
+	one(v & 0xFFFF, a, sizeof(a));
+	one(v >> 16, b, sizeof(b));
+	snprintf(out, cap, "snoop %s, no-snoop %s", a, b);
+}
+
+void S0ixStandby::publishLtr()
+{
+	if (!ltrHaltValid) return;
+	uint32_t count = 0;
+	const LtrName *map = ltrMap(cpuModel, count);
+	if (!map) return;
+	OSArray *arr = OSArray::withCapacity(count + 3);
+	if (!arr) return;
+	char line[160], dec[96];
+	auto at = [this](uint32_t off) { return ltrAtHalt[(off - kLtrFirst) / 4u]; };
+	uint32_t ign = at(kLtrIgnoreOff);
+	snprintf(line, sizeof(line), "LTR_IGNORE 0x%08x", ign);
+	if (OSString *s = OSString::withCString(line)) { arr->setObject(s); s->release(); }
+	ltrDecode(at(kLtrCurPlt), dec, sizeof(dec));
+	snprintf(line, sizeof(line), "CURRENT_PLATFORM 0x%08x: %s", at(kLtrCurPlt), dec);
+	if (OSString *s = OSString::withCString(line)) { arr->setObject(s); s->release(); }
+	ltrDecode(at(kLtrAggr), dec, sizeof(dec));
+	snprintf(line, sizeof(line), "AGGREGATED_SYSTEM 0x%08x: %s", at(kLtrAggr), dec);
+	if (OSString *s = OSString::withCString(line)) { arr->setObject(s); s->release(); }
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t v = at(map[i].off);
+		if (!(v & 0x80008000u)) continue;   // only IPs with an active requirement
+		ltrDecode(v, dec, sizeof(dec));
+		snprintf(line, sizeof(line), "%u %s 0x%08x: %s%s", i, map[i].name, v, dec,
+		         (ign >> i) & 1 ? " (ignored)" : "");
+		if (OSString *s = OSString::withCString(line)) { arr->setObject(s); s->release(); }
+	}
+	setProperty("PMC LTR at halt (IPs with a requirement)", arr);
+	arr->release();
+}
+
+void S0ixStandby::setupLtrIgnore()
+{
+	if (!ltrIgnoreMask) return;
+	char buf[200];
+	if (!ltrPageOk()) {
+		setProperty("LTR ignore", "s0ixltrignore set, but no PMC LTR map for this CPU (TGL/ADL/RPL only)");
+		ltrIgnoreMask = 0;
+		return;
+	}
+	uint32_t count = 0;
+	const LtrName *map = ltrMap(cpuModel, count);
+	ltrIgnoreMask &= (1u << count) - 1u;
+	size_t n = 0;
+	n += (size_t)snprintf(buf, sizeof(buf), "0x%x for the Deep Idle halt:", ltrIgnoreMask);
+	for (uint32_t i = 0; i < count && n + 1 < sizeof(buf); i++)
+		if ((ltrIgnoreMask >> i) & 1) snCat(buf, sizeof(buf), n, snprintf(buf + n, sizeof(buf) - n, " %s", map[i].name));
+	setProperty("LTR ignore", buf);
+	LOG("LTR ignore %s", buf);
+	// Writable mapping of the same PMC page (the meter's mapping is read-only by intent).
+	uint64_t page = counterAddr & ~0xFFFULL;
+	if (IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(page, 0x1000, kIODirectionInOut)) {
+		ltrWMap = md->map(kIOMapInhibitCache);
+		md->release();
+	}
+	if (!ltrWMap) { setProperty("LTR ignore", "PMC page not mappable"); ltrIgnoreMask = 0; }
+}
+
+void S0ixStandby::ltrIgnoreSleep()
+{
+	ltrIgnoreSet = false;
+	if (!ltrIgnoreMask || !ltrWMap) return;
+	volatile uint32_t *r = reinterpret_cast<volatile uint32_t *>(ltrWMap->getVirtualAddress() + (kLtrIgnoreOff & 0xFFF));
+	ltrIgnoreSaved = *r;
+	*r = ltrIgnoreSaved | ltrIgnoreMask;
+	ltrIgnoreHalt = *r;
+	ltrIgnoreSet = true;
+}
+
+void S0ixStandby::ltrIgnoreWake()
+{
+	if (!ltrIgnoreSet || !ltrWMap) return;
+	volatile uint32_t *r = reinterpret_cast<volatile uint32_t *>(ltrWMap->getVirtualAddress() + (kLtrIgnoreOff & 0xFFF));
+	*r = ltrIgnoreSaved;
+	ltrIgnoreSet = false;
+	ltrIgnoreDone = true;
+}
+
+// ---------------------------------------------------------------------------
+// -s0ixlans0ix: e1000e S0ix entry / exit flow for the PCH I219
+// ---------------------------------------------------------------------------
+// Register offsets and bits: Linux drivers/net/ethernet/intel/e1000e
+// (regs.h, defines.h, ich8lan.h, netdev.c). The flow runs with the function
+// briefly in D0 (No_Soft_Reset keeps the driver's setup) and the PHY reached
+// through MDIC under the software semaphore (EXTCNF_CTRL.SWFLAG).
+
+enum : uint32_t {
+	kE1kCtrlExt = 0x00018, kE1kMdic = 0x00020, kE1kFextnvm = 0x00028, kE1kFextnvm5 = 0x00014,
+	kE1kFextnvm6 = 0x00010, kE1kFextnvm7 = 0x000E4, kE1kFextnvm8 = 0x05BB0, kE1kFextnvm9 = 0x05BB4,
+	kE1kFextnvm12 = 0x05BC0, kE1kDpgfr = 0x00FAC, kE1kExtcnf = 0x00F00, kE1kFwsm = 0x05B54,
+	kE1kExfwsm = 0x05B58, kE1kH2me = 0x05B50,
+	kE1kTdfh = 0x03410, kE1kTdft = 0x03418, kE1kTdfhs = 0x03420, kE1kTdfts = 0x03428, kE1kTdfpc = 0x03430,
+	kE1kRdfh = 0x02410, kE1kRdft = 0x02418, kE1kRdfhs = 0x02420, kE1kRdfts = 0x02428, kE1kRdfpc = 0x02430,
+};
+static const uint32_t kE1kFwValid = 0x8000, kE1kStartDpg = 1, kE1kExitDpg = 2, kE1kDpgExitDone = 1;
+static const uint32_t kE1kSwflag = 0x20, kE1kGatePhyCfg = 0x80;
+static const uint32_t kE1kForceSmbus = 0x800, kE1kDmaDynClk = 0x80000;
+static const uint32_t kMdicRdy = 0x10000000, kMdicErr = 0x40000000, kMdicWr = 0x04000000, kMdicRd = 0x08000000;
+// PHY registers as (page, reg): HV_PM_CTRL 770/17, I217_CGFREG 772/29,
+// CV_SMB_CTRL 769/23, I82579_DFT_CTRL 769/20. Pages >= 768 are on PHY address 1.
+static const uint16_t kPhyPmCtrl[2] = {770, 17}, kPhyCgf[2] = {772, 29}, kPhySmb[2] = {769, 23}, kPhyDft[2] = {769, 20};
+static const uint16_t kPmCtrlK1ClkReq = 0x200, kSmbForce = 0x0001;
+
+// MAC type by device ID (Linux netdev.c e1000_pci_tbl): 0 = not a CNP+ I219
+// (no S0ix flow), 1 = CNP/ICP/CMP/TGP (driver flow), 2 = ADP/RPL/MTP/LNP/ARL/PTP/NVL
+// (ME flow when the firmware is valid).
+uint8_t s0ixI219Gen(uint16_t did)
+{
+	static const uint16_t kCnp[] = { 0x15BD, 0x15BE, 0x15BB, 0x15BC, 0x15DF, 0x15E0, 0x15E1, 0x15E2,
+		0x0D4E, 0x0D4F, 0x0D4C, 0x0D4D, 0x15FB, 0x15FC, 0x15F9, 0x15FA, 0x15F4, 0x15F5 };
+	static const uint16_t kAdp[] = { 0x0DC5, 0x0DC6, 0x1A1E, 0x1A1F, 0x1A1C, 0x1A1D, 0x0DC7, 0x0DC8,
+		0x550C, 0x550D, 0x550A, 0x550B, 0x550E, 0x550F, 0x5510, 0x5511, 0x57A0, 0x57A1,
+		0x57B3, 0x57B4, 0x57B7, 0x57B8, 0x57B9, 0x57BA };
+	for (uint16_t d : kCnp) if (d == did) return 1;
+	for (uint16_t d : kAdp) if (d == did) return 2;
+	return 0;
+}
+
+static inline uint32_t e1kR(volatile uint32_t *m, uint32_t off) { return m[off / 4]; }
+static inline void e1kW(volatile uint32_t *m, uint32_t off, uint32_t v) { m[off / 4] = v; (void)m[0x8 / 4]; }
+
+static bool e1kMdic(volatile uint32_t *m, uint32_t reg, bool write, uint16_t &val)
+{
+	uint32_t cmd = (reg << 16) | (1u << 21) | (write ? (kMdicWr | val) : kMdicRd);
+	e1kW(m, kE1kMdic, cmd);
+	for (uint32_t i = 0; i < 1920; i++) {           // 1920 x 50 us, as e1000e (GEN_POLL_TIMEOUT x 3)
+		IODelay(50);
+		uint32_t r = e1kR(m, kE1kMdic);
+		if (r & kMdicRdy) {
+			if ((r & kMdicErr) || ((r >> 16) & 0x1F) != reg) return false;
+			if (!write) val = (uint16_t)r;
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool e1kPhy(volatile uint32_t *m, const uint16_t pr[2], bool write, uint16_t &val)
+{
+	uint16_t page = (uint16_t)(pr[0] << 5);
+	if (!e1kMdic(m, 0x1F, true, page)) return false;       // IGP page select
+	return e1kMdic(m, pr[1], write, val);
+}
+
+static bool e1kSwflag(volatile uint32_t *m, bool take)
+{
+	uint32_t v = e1kR(m, kE1kExtcnf);
+	if (!take) { e1kW(m, kE1kExtcnf, v & ~kE1kSwflag); return true; }
+	for (uint32_t t = 0; t < 100 && (v & kE1kSwflag); t++) { IODelay(1000); v = e1kR(m, kE1kExtcnf); }
+	if (v & kE1kSwflag) return false;
+	e1kW(m, kE1kExtcnf, v | kE1kSwflag);
+	for (uint32_t t = 0; t < 100; t++) {
+		if (e1kR(m, kE1kExtcnf) & kE1kSwflag) return true;
+		IODelay(1000);
+	}
+	e1kW(m, kE1kExtcnf, e1kR(m, kE1kExtcnf) & ~kE1kSwflag);
+	return false;
+}
+
+static inline void e1kSet(volatile uint32_t *m, uint32_t off, uint32_t set, uint32_t clr)
+{
+	e1kW(m, off, (e1kR(m, off) | set) & ~clr);
+}
+
+// e1000e_s0ix_entry_flow(). Returns a short note.
+const char *S0ixStandby::i219Entry(LanDev &l)
+{
+	volatile uint32_t *m = l.reg;
+	l.s0ixMe = l.i219Gen == 2 && (e1kR(m, kE1kFwsm) & kE1kFwValid);
+	const char *note = "S0ix entry done";
+	if (l.s0ixMe) {
+		e1kSet(m, kE1kH2me, kE1kStartDpg, kE1kExitDpg);
+		note = "S0ix entry done (ME)";
+	} else {
+		bool phyOk = e1kSwflag(m, true);
+		if (phyOk) {
+			uint16_t v = 0;
+			phyOk = e1kPhy(m, kPhyPmCtrl, false, v);
+			if (phyOk) { v = (uint16_t)((v & ~kPmCtrlK1ClkReq) | (1u << 10)); phyOk = e1kPhy(m, kPhyPmCtrl, true, v); }
+			if (phyOk) phyOk = e1kPhy(m, kPhyCgf, false, v);
+			if (phyOk) { v |= (1u << 5); phyOk = e1kPhy(m, kPhyCgf, true, v); }
+			if (phyOk) phyOk = e1kPhy(m, kPhySmb, false, v);
+			if (phyOk) { v |= kSmbForce; phyOk = e1kPhy(m, kPhySmb, true, v); }
+			if (phyOk) e1kSet(m, kE1kCtrlExt, kE1kForceSmbus, 0);
+			if (phyOk) phyOk = e1kPhy(m, kPhyDft, false, v);
+			if (phyOk) { v |= (1u << 0) | (1u << 7) | (1u << 8) | (1u << 9); phyOk = e1kPhy(m, kPhyDft, true, v); }
+			e1kSwflag(m, false);
+		}
+		l.s0ixPhyOk = phyOk;
+		if (!phyOk) note = "S0ix entry: PHY not reachable, MAC part only";
+		e1kSet(m, kE1kExtcnf, kE1kGatePhyCfg, 0);
+		e1kSet(m, kE1kDpgfr, 1u << 2, 0);
+		e1kSet(m, kE1kCtrlExt, kE1kDmaDynClk, 0);
+	}
+	e1kSet(m, kE1kFextnvm7, 1u << 22, 0);   // MAC dynamic power gating
+	e1kSet(m, kE1kFextnvm12, 1u << 12, 0);  // no wake from DPG on clock request
+	e1kSet(m, kE1kFextnvm9, 0, 1u << 28);   // ungate PGCB clock
+	e1kSet(m, kE1kFextnvm6, 1u << 31, 0);   // K1 off -> mPHY power gating
+	e1kSet(m, kE1kFextnvm8, 1u << 9, 0);    // mPHY gating at any link/speed
+	e1kSet(m, kE1kFextnvm5, 1u << 7, 0);    // LANPHYPC on the PMC counter
+	e1kSet(m, kE1kFextnvm7, 1u << 31, 1u << 0);   // time sync clock off
+	e1kSet(m, kE1kCtrlExt, 1u << 3, 0);     // dynamic power gating enable
+	static const uint32_t kFifo[] = { kE1kTdfh, kE1kTdft, kE1kTdfhs, kE1kTdfts, kE1kTdfpc,
+	                                  kE1kRdfh, kE1kRdft, kE1kRdfhs, kE1kRdfts, kE1kRdfpc };
+	for (uint32_t off : kFifo) if (e1kR(m, off)) e1kW(m, off, 0);
+	return note;
+}
+
+// e1000e_s0ix_exit_flow(). The ME exit is polled for at most 500 ms here
+// (Linux allows 2.5 s); lanLate() reports whether it finished.
+const char *S0ixStandby::i219Exit(LanDev &l)
+{
+	volatile uint32_t *m = l.reg;
+	const char *note = "S0ix exit done";
+	if (l.s0ixMe) {
+		e1kSet(m, kE1kFextnvm, 1u << 3, 0);
+		e1kSet(m, kE1kH2me, kE1kExitDpg, kE1kStartDpg);
+		uint32_t i = 0;
+		while (!(e1kR(m, kE1kExfwsm) & kE1kDpgExitDone) && i++ < 50) IODelay(10000);
+		note = (e1kR(m, kE1kExfwsm) & kE1kDpgExitDone) ? "S0ix exit done (ME)" : "S0ix exit: ME DPG exit not confirmed in 500 ms";
+	} else {
+		e1kSet(m, kE1kDpgfr, 0, 1u << 2);
+		e1kW(m, kE1kCtrlExt, e1kR(m, kE1kCtrlExt) & 0xFFF7FFFFu);
+		if (l.s0ixPhyOk) {
+			if (e1kSwflag(m, true)) {
+				uint16_t v = 0;
+				bool ok = e1kPhy(m, kPhyPmCtrl, false, v);
+				if (ok) { v = (uint16_t)((v & 0xFBFF) | kPmCtrlK1ClkReq); ok = e1kPhy(m, kPhyPmCtrl, true, v); }
+				if (ok) ok = e1kPhy(m, kPhyCgf, false, v);
+				if (ok) { v &= 0xFFDF; ok = e1kPhy(m, kPhyCgf, true, v); }
+				if (ok) ok = e1kPhy(m, kPhySmb, false, v);
+				if (ok) { v &= (uint16_t)~kSmbForce; ok = e1kPhy(m, kPhySmb, true, v); }
+				e1kSwflag(m, false);
+				if (!ok) note = "S0ix exit: PHY write failed";
+			} else {
+				note = "S0ix exit: PHY semaphore busy";
+			}
+			// The MAC side of the SMBus force is ours to undo in any case.
+			e1kSet(m, kE1kCtrlExt, 0, kE1kForceSmbus);
+		}
+	}
+	e1kW(m, kE1kCtrlExt, e1kR(m, kE1kCtrlExt) & 0xFFFFFFF7u);   // dynamic power gating off
+	e1kSet(m, kE1kFextnvm7, 1u << 0, 1u << 31);                  // time sync clock on
+	e1kW(m, kE1kFextnvm7, e1kR(m, kE1kFextnvm7) & 0xFFBFFFFFu);  // MAC DPG off
+	e1kSet(m, kE1kFextnvm8, 0, 1u << 9);
+	e1kSet(m, kE1kFextnvm6, 0, 1u << 31);
+	e1kSet(m, kE1kFextnvm9, 1u << 28, 0);
+	e1kSet(m, kE1kFextnvm12, 0, 1u << 12);
+	e1kW(m, kE1kFextnvm5, e1kR(m, kE1kFextnvm5) & 0xFFFFFF7Fu);
+	return note;
+}
+
+bool S0ixStandby::i219Eligible(const LanDev &l) const
+{
+	return lanS0ix && l.reg && l.vid == 0x8086 && l.bus == 0 && l.slot == 0x1F && l.fn == 6 &&
+	       l.i219Gen != 0 && l.mapLen >= 0x5C00;
+}

@@ -43,6 +43,11 @@
 //              -s0ixlanpm  every PCI Ethernet function for the Deep Idle halt:
 //                          D3hot if left in D0, bus mastering off, Intel
 //                          CTRL_EXT.DRV_LOAD cleared; restored at wake (#14)
+//              -s0ixlans0ix  -s0ixlanpm plus the e1000e S0ix entry/exit flow for
+//                          the PCH I219 (S0ixPci.cpp, #14)
+//              -s0ixpcidump  read-only PCIe link PM and PMC LTR report (S0ixPci.cpp)
+//              s0ixltrignore=N  PMC LTR_IGNORE |= N for the Deep Idle halt only
+//              s0ixishdelay=S   -s0ixishpm bring-up not before S s of uptime (30)
 //              (default)   AMT Serial-over-LAN (00:16.3) to D3hot for the Deep
 //                          Idle halt, back to D0 at wake (#13); -s0ixnosold3 off
 //              (default)   clear HPET comparators that equal the stopped main
@@ -354,7 +359,11 @@ bool S0ixStandby::start(IOService *provider)
 	hdaCgMask = bootArg("-s0ixhdapm") ? 0x00FB09FFu : 0u;
 	ishPM = bootArg("-s0ixishpm");
 	solPM = !bootArg("-s0ixnosold3");   // on by default since 0.5.15
-	lanPM = bootArg("-s0ixlanpm");
+	lanS0ix = bootArg("-s0ixlans0ix");
+	lanPM = bootArg("-s0ixlanpm") || lanS0ix;
+	pciDump = bootArg("-s0ixpcidump");
+	{ uint32_t m = 0; if (PE_parse_boot_argn("s0ixltrignore", &m, sizeof(m))) ltrIgnoreMask = m; }
+	{ uint32_t d = 0; if (PE_parse_boot_argn("s0ixishdelay", &d, sizeof(d)) && d <= 3600) ishDelayS = d; }
 	if (!solPM) setProperty("SOL PCI PM", "off (-s0ixnosold3)");
 	{ uint32_t m = 0; if (PE_parse_boot_argn("s0ixhdacg", &m, sizeof(m))) hdaCgMask = m; }
 	// s0ixhdapg=0xNN: PGCTL value for the halt instead of ADSPPGD=0/LSRMD=1
@@ -496,7 +505,9 @@ bool S0ixStandby::start(IOService *provider)
 	// after start() succeeds (IOService.cpp, IOInstallServiceSleepPlatformActions).
 	setProperty("IOPlatformSleepAction", (unsigned long long)kActionPriority, 32);
 	setProperty("IOPlatformWakeAction", (unsigned long long)kActionPriority, 32);
-	if (cstateMask || (pmcDump && counterPage) || gatingPtr || pm1EnPort || gpe0StsPort || traceByte) {
+	setupLtrIgnore();
+	if (cstateMask || (pmcDump && counterPage) || gatingPtr || pm1EnPort || gpe0StsPort || traceByte ||
+	    (pciDump && ltrPageOk())) {
 		// Boot-CPU snapshot right around the Deep Idle halt (MSR/MMIO reads only).
 		setProperty("IOPlatformQuiesceAction", (unsigned long long)kActionPriority, 32);
 		setProperty("IOPlatformActiveAction", (unsigned long long)kActionPriority, 32);
@@ -568,6 +579,9 @@ void S0ixStandby::free()
 	OSSafeReleaseNULL(ishMap);
 	OSSafeReleaseNULL(ishDev);
 	for (uint32_t k = 0; k < lanCount; k++) { OSSafeReleaseNULL(lan[k].map); OSSafeReleaseNULL(lan[k].dev); }
+	for (uint32_t k = 0; k < pciCount; k++) OSSafeReleaseNULL(pci[k].dev);
+	pciCount = 0;
+	OSSafeReleaseNULL(ltrWMap);
 	OSSafeReleaseNULL(acTimer);
 	OSSafeReleaseNULL(battTimer);
 	OSSafeReleaseNULL(workLoop);
@@ -1195,6 +1209,18 @@ uint32_t S0ixStandby::ishPollI2h(uint32_t maxMs, bool replyReset, bool stopOnRxC
 void S0ixStandby::setupIshPM()
 {
 	if (!ishPM || ishSearched) return;
+	{
+		// Some RPL ISH firmware wedges when brought up too soon after a cold
+		// power-on (#7): wait s0ixishdelay seconds (default 30) of uptime.
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+		if (ns / 1000000000ULL < ishDelayS) {
+			char nb[96];
+			snprintf(nb, sizeof(nb), "pending: bring-up after %u s of uptime (s0ixishdelay)", ishDelayS);
+			setProperty("ISH PCI PM", nb);
+			return;
+		}
+	}
 	ishSearched = true;
 	OSDictionary *match = serviceMatching("IOPCIDevice");
 	OSIterator *it = match ? getMatchingServices(match) : nullptr;
@@ -1412,6 +1438,8 @@ void S0ixStandby::setupLanPM()
 			l.map = dev->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0, kIOMapInhibitCache);
 			if (l.map && l.map->getLength() > kLanCtrlExt)
 				l.reg = reinterpret_cast<volatile uint32_t *>(l.map->getVirtualAddress());
+			l.mapLen = l.map ? l.map->getLength() : 0;
+			l.i219Gen = s0ixI219Gen(l.did);
 			if (l.reg && (dev->configRead16(pm + 4) & 3) == 0 && l.reg[kLanCtrlExt / 4] == 0xFFFFFFFF)
 				l.reg = nullptr;
 		}
@@ -1421,9 +1449,10 @@ void S0ixStandby::setupLanPM()
 	for (uint32_t k = 0; k < lanCount && n + 1 < sizeof(buf); k++) {
 		LanDev &l = lan[k];
 		uint16_t pmcsr = l.dev->configRead16(l.pmCap + 4);
-		snAdd(n, sizeof(buf), snprintf(buf + n, sizeof(buf) - n, "%s%02x:%02x.%x %04x:%04x D%u, No_Soft_Reset %s%s",
+		snAdd(n, sizeof(buf), snprintf(buf + n, sizeof(buf) - n, "%s%02x:%02x.%x %04x:%04x D%u, No_Soft_Reset %s%s%s",
 		      k ? "; " : "", l.bus, l.slot, l.fn, l.vid, l.did, pmcsr & 3, (pmcsr & 8) ? "yes" : "no",
-		      l.reg ? ", DRV_LOAD (Intel)" : ""));
+		      l.reg ? ", DRV_LOAD (Intel)" : "",
+		      i219Eligible(l) ? (l.i219Gen == 2 ? ", I219 S0ix flow (ADP+)" : ", I219 S0ix flow (CNP-TGP)") : ""));
 	}
 	setProperty("LAN PCI PM", lanCount ? buf : "no PCI Ethernet function found");
 }
@@ -1436,6 +1465,8 @@ void S0ixStandby::lanSleep()
 	for (uint32_t k = 0; k < lanCount; k++) {
 		LanDev &l = lan[k];
 		l.d3Set = l.d3Done = l.bmeCleared = l.drvCleared = l.restored = false;
+		l.s0ixDone = l.s0ixMe = l.s0ixPhyOk = false;
+		l.s0ixNote = l.s0ixExitNote = nullptr;
 		l.note = "";
 		l.pmSleep = l.dev->configRead16(l.pmCap + 4);
 		if (l.pmSleep == 0xFFFF) { l.note = "not readable"; continue; }
@@ -1452,6 +1483,11 @@ void S0ixStandby::lanSleep()
 				if (l.ctrlExt != 0xFFFFFFFF && (l.ctrlExt & kLanDrvLoad)) {
 					l.reg[kLanCtrlExt / 4] = l.ctrlExt & ~kLanDrvLoad;
 					l.drvCleared = true;
+				}
+				// Linux order: hardware control released first, then the S0ix entry flow.
+				if (i219Eligible(l) && l.ctrlExt != 0xFFFFFFFF) {
+					l.s0ixNote = i219Entry(l);
+					l.s0ixDone = true;
 				}
 				if (!d0) l.dev->configWrite16(l.pmCap + 4, (uint16_t)((l.pmSleep & ~0x8003u) | 3u));
 			}
@@ -1493,6 +1529,21 @@ void S0ixStandby::lanWake()
 			l.dev->configWrite16(kIOPCIConfigCommand,
 			                     (uint16_t)(l.dev->configRead16(kIOPCIConfigCommand) | kIOPCICommandBusMaster));
 		}
+		// I219 S0ix exit flow before the driver wakes the NIC: in D0 for the
+		// MMIO, then back to the D-state the driver left it in.
+		if (l.s0ixDone && l.reg) {
+			uint16_t pm = l.dev->configRead16(l.pmCap + 4);
+			bool inD3 = (pm & 3) != 0;
+			if (pm == 0xFFFF) {
+				l.s0ixExitNote = "S0ix exit: config not readable";
+			} else if (inD3 && !(pm & 8)) {
+				l.s0ixExitNote = "S0ix exit skipped (no No_Soft_Reset)";
+			} else {
+				if (inD3) { l.dev->configWrite16(l.pmCap + 4, (uint16_t)(pm & ~0x8003u)); IODelay(10000); }
+				l.s0ixExitNote = l.reg[kLanCtrlExt / 4] == 0xFFFFFFFF ? "S0ix exit: MMIO not readable" : i219Exit(l);
+				if (inD3) l.dev->configWrite16(l.pmCap + 4, (uint16_t)((pm & ~0x8003u) | 3u));
+			}
+		}
 		l.drvRestore = l.drvCleared;
 	}
 }
@@ -1501,7 +1552,7 @@ void S0ixStandby::lanWake()
 void S0ixStandby::lanLate()
 {
 	if (!lanPM || !lanCount || !lanSleepValid) return;
-	char buf[480]; size_t n = 0; buf[0] = 0;
+	char buf[720]; size_t n = 0; buf[0] = 0;
 	for (uint32_t k = 0; k < lanCount && n + 1 < sizeof(buf); k++) {
 		LanDev &l = lan[k];
 		const char *drv = "";
@@ -1513,11 +1564,13 @@ void S0ixStandby::lanLate()
 			else { l.reg[kLanCtrlExt / 4] = v | kLanDrvLoad; drv = ", DRV_LOAD restored"; l.drvRestore = false; }
 		}
 		snAdd(n, sizeof(buf), snprintf(buf + n, sizeof(buf) - n,
-		      "%s%02x:%02x.%x: D%u at the sleep action, D%u during the halt%s%s%s%s%s%s%s",
+		      "%s%02x:%02x.%x: D%u at the sleep action, D%u during the halt%s%s%s%s%s%s%s%s%s%s%s",
 		      k ? "; " : "", l.bus, l.slot, l.fn, l.pmSleep & 3, l.pmHalt & 3,
 		      l.d3Done ? " (D3hot set by S0ixStandby)" : "", l.bmeCleared ? ", bus master off" : "",
 		      l.drvCleared ? ", DRV_LOAD cleared" : "", drv,
 		      l.restored ? ", header restored after D0" : "",
+		      l.s0ixNote ? ", " : "", l.s0ixNote ? l.s0ixNote : "",
+		      l.s0ixExitNote ? ", " : "", l.s0ixExitNote ? l.s0ixExitNote : "",
 		      l.note && l.note[0] ? ", " : "", l.note ? l.note : ""));
 	}
 	setProperty("LAN PCI power state", buf);
@@ -1621,6 +1674,7 @@ IOReturn S0ixStandby::callPlatformFunction(const OSSymbol *functionName, bool wa
 				for (uint32_t i = 0; i < (gatingBytes + 3) / 4; i++) gatingAtHalt[i] = gatingPtr[i];
 				gatingValid = true;
 			}
+			ltrCaptureHalt();
 			return kIOReturnSuccess;
 		}
 		if (functionName->isEqualTo("IOPlatformActiveAction")) {
@@ -2153,6 +2207,7 @@ void S0ixStandby::battTimerFired(OSObject *owner, IOTimerEventSource *sender)
 		if (self->ishPM) self->setupIshPM();
 		if (self->solPM) self->setupSolPM();
 		if (self->lanPM) self->setupLanPM();
+		if (self->pciDump) self->setupPciDump();
 		self->publishLog();
 		sender->setTimeoutMS(60000);
 	}
@@ -2185,6 +2240,8 @@ void S0ixStandby::onSleep()
 	if (lastSleepType == kSleepTypeDeepIdle) ishSleep(); else ishSleepValid = false;
 	if (lastSleepType == kSleepTypeDeepIdle) solSleep();
 	if (lastSleepType == kSleepTypeDeepIdle) lanSleep(); else lanSleepValid = false;
+	if (lastSleepType == kSleepTypeDeepIdle) ltrIgnoreSleep();
+	if (pciDump) pciSleep();
 	lpmSleepValid = false;
 	// The LPM registers sit in the same PMC page as the SLP_S0 counter only
 	// when that counter is PWRM+0x193C (TGL/ADL-P/RPL-P); checked here.
@@ -2235,6 +2292,7 @@ void S0ixStandby::onWake()
 		rtcBlocked = false;
 		rtcBlockCount++;
 	}
+	ltrIgnoreWake();
 	// Leave the EC GPE enable set: it is the EC's runtime GPE, which ACPI keeps
 	// enabled while awake anyway. Clearing it here (0.5.4 before this fix) could
 	// switch it off for the whole session when ACPI had already re-enabled it,
@@ -2428,6 +2486,17 @@ void S0ixStandby::publish()
 	publishLog();
 	if (hpetReg) { uint32_t m = 0; hpetClearMatches(&m, false); publishHpet(m); }
 	lanLate();
+	if (pciDump && pciCount) {
+		publishPci("PCIe link PM at sleep", true);
+		for (uint32_t k = 0; k < pciCount; k++) pciCapture(pci[k]);
+		publishPci("PCIe link PM (awake)", false);
+	}
+	publishLtr();
+	if (ltrIgnoreMask && ltrIgnoreDone) {
+		char lb[96];
+		snprintf(lb, sizeof(lb), "LTR_IGNORE 0x%08x -> 0x%08x for the halt, restored at wake", ltrIgnoreSaved, ltrIgnoreHalt);
+		setProperty("LTR ignore last sleep", lb);
+	}
 	if (solDev && snap.solValid) {
 		char t[200];
 		snprintf(t, sizeof(t), "00:16.3 8086:%04x: D%u (0x%04x) before sleep, D%u (0x%04x) during the halt, D%u (0x%04x) after wake%s",

@@ -1,6 +1,41 @@
 # Changelog
 
-## 0.5.19 (unreleased)
+## 0.6.0 (unreleased)
+
+Stable baseline for Tiger Lake: on the HP EliteBook 840 G8 with a WhateverXe
+build carrying the retained-CSB fix (WhateverXe #203), 20/20 scripted
+sleep/wake cycles (half of them with video playing across the wakes), 171
+Power Nap dark wakes overnight on AC, and 3 h / 6 h / 14.5 h sleeps on
+battery with clean wakes, SLP_S0 99.6–99.7 % and ~0.3–0.5 W. README:
+new "Recommended setup (Tiger Lake + WhateverXe)".
+
+New, all opt-in or read-only:
+
+- `-s0ixlans0ix` (implies `-s0ixlanpm`): Linux e1000e's S0ix entry flow for
+  the PCH-integrated I219 (00:1f.6, CNP and newer) at the sleep action and its
+  exit flow at the wake action. Under Linux this flow alone decides SLP_S0 on
+  a Latitude 5420 (#14, ethermcman). Not yet tested on macOS hardware.
+- `-s0ixpcidump`: read-only PCIe link power report per function (ASPM,
+  CLKREQ, LTR enable, L1 PM substates, LTR max latencies, PMCSR), awake and at
+  the sleep action, plus the PMC per-IP LTR registers before the halt, decoded
+  as Linux `ltr_show` (TGL/ADL/RPL). For #9 / #14-style blockers.
+- `s0ixltrignore=<mask>`: PMC `LTR_IGNORE` bits for the Deep Idle halt only,
+  restored at wake (e.g. `0x100` for SOUTHPORT_C, a driverless SD reader on
+  00:1d.x, #9).
+- `s0ixishdelay=<s>`: earliest ISH bring-up for `-s0ixishpm` in seconds of
+  uptime (default 30); some RPL ISH firmware wedges if started < ~240 s after
+  a cold power-on (#7, vikenzo196).
+- `s0ix-status.sh`: PCIe link PM / PMC LTR sections, `LTR ignore` lines.
+
+Docs:
+
+- RPL-U (X1 Carbon Gen 11) reaches S0i3.0 with `-s0ixhdapm s0ixhdapg=0`
+  alone, as it has no ISH (#13); `-s0ixd3` skips devices a third-party kext
+  binds to, which then has to manage their link power (#14).
+- Known limitation: WhateverXe 0.8.x runtime GPU stalls on TGL without any
+  sleep (independent of S0ixStandby).
+
+## 0.5.19 (2026-11-27)
 
 - iGPU reset at Deep Idle wake: skipped automatically when the registry root
   has `TGLS0SleepHookRouted = Yes`, i.e. a WhateverXe build with the

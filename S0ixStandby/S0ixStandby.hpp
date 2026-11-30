@@ -21,6 +21,8 @@
 
 // Logs with IOLog and keeps the line in the "Recent log" ring (S0ixStandby.cpp).
 void s0ixLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+// Intel I219 generation for the e1000e S0ix flow (S0ixPci.cpp): 0 none, 1 CNP..TGP, 2 ADP+.
+uint8_t s0ixI219Gen(uint16_t did);
 
 class S0ixStandby : public IOService {
 	OSDeclareDefaultStructors(S0ixStandby)
@@ -291,10 +293,19 @@ private:
 		uint32_t cfg[16];
 		bool d3Set, d3Done, bmeCleared, drvCleared, drvRestore, restored;
 		const char *note;
+		// -s0ixlans0ix (S0ixPci.cpp): e1000e S0ix flow for the PCH I219
+		uint8_t i219Gen;            // 0 none, 1 CNP..TGP (driver flow), 2 ADP+ (ME flow if FW valid)
+		uint64_t mapLen;
+		bool s0ixDone, s0ixMe, s0ixPhyOk;
+		const char *s0ixNote, *s0ixExitNote;
 	};
 	LanDev lan[kMaxLan] {};
 	uint32_t lanCount {0};
 	bool lanPM {false}, lanSearched {false}, lanSleepValid {false};
+	bool lanS0ix {false};     // -s0ixlans0ix
+	bool i219Eligible(const LanDev &l) const;
+	const char *i219Entry(LanDev &l);
+	const char *i219Exit(LanDev &l);
 	uint64_t lastResUs {0};   // SLP_S0 residency of the last sleep, for the blocker report
 	void setupLanPM();
 	void lanSleep();
@@ -316,12 +327,45 @@ private:
 	UInt8 ishPmCap {0};
 	uint16_t ishDid {0}, ishPmSleep {0xFFFF};
 	uint32_t ishResetId {0xFFFFFFFFu}, ishFwPre {0}, ishFwPost {0}, ishAckCount {0};
+	uint32_t ishDelayS {30};   // s0ixishdelay=<s>: earliest bring-up, seconds after boot
 	void setupIshPM();
 	bool ishWaitDrblClear(uint32_t maxMs);
 	void ishSendPacket(const uint32_t *words, uint32_t nWords, uint32_t drbl);
 	uint32_t ishPollI2h(uint32_t maxMs, bool replyReset, bool stopOnRxCmpl, bool useSleep);
 	void ishSleep();
 	void ishWake();
+
+	// -s0ixpcidump (S0ixPci.cpp): PCIe link power state per function, read-only
+	static constexpr uint32_t kMaxPci = 48;
+	struct PciRec {
+		IOPCIDevice *dev;
+		uint16_t vid, did, pmcsr, lnkCtl, devCtl2, pmSleep, lnkCtlSleep;
+		uint8_t bus, slot, fn, portType;
+		UInt8 pcieCap, pmCap;
+		uint16_t l1ssCap, ltrCap;
+		uint32_t lnkCap, devCap2, l1ssCapReg, l1ssCtl1, l1ssCtl2, ltrMax, l1ssCtl1Sleep;
+		bool valid, sleepValid, client;
+	};
+	PciRec pci[kMaxPci] {};
+	uint32_t pciCount {0};
+	bool pciDump {false};
+	void setupPciDump();
+	void pciCapture(PciRec &r);
+	void pciSleep();
+	size_t pciFormat(const PciRec &r, bool atSleep, char *out, size_t cap);
+	void publishPci(const char *key, bool atSleep);
+	// PMC per-IP LTR at the halt (with -s0ixpcidump) and s0ixltrignore=<mask>
+	uint32_t ltrAtHalt[(0x1C10 - 0x1B00) / 4] {};
+	bool ltrHaltValid {false};
+	uint32_t ltrIgnoreMask {0}, ltrIgnoreSaved {0}, ltrIgnoreHalt {0};
+	bool ltrIgnoreSet {false}, ltrIgnoreDone {false};
+	IOMemoryMap *ltrWMap {nullptr};
+	bool ltrPageOk() const;
+	void ltrCaptureHalt();
+	void publishLtr();
+	void setupLtrIgnore();
+	void ltrIgnoreSleep();
+	void ltrIgnoreWake();
 
 	// Read-only PMC LPM substate residency (S0i2.0 / S0i3.0 on TGL/ADL/RPL)
 	bool lpmSupported {false}, lpmSleepValid {false};

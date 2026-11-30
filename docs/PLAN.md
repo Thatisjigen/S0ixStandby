@@ -45,3 +45,27 @@ Gives users a working "sleep that saves state" while S0ixStandby matures.
   and **re-validate the EFI's ACPI patches** (`_S3`, PNLF→XNLF, `_Q86/_Q87`),
   since a new DSDT can move the bytes they search for.
 - Test EFIs on the USB stick first; keep the internal EFI as the fallback.
+
+## 0.6.0 (stable)
+
+Released with: `-s0ixlans0ix` (I219 e1000e S0ix flow, #14), `-s0ixpcidump`
+(read-only PCIe link PM + PMC LTR), `s0ixltrignore=<mask>` (#9),
+`s0ixishdelay=<s>` (#7), README "Recommended setup (Tiger Lake +
+WhateverXe)", queued docs. Gate changed: #203 is not expected soon, so the
+stable label rests on the 840 G8 results with the #203 build (loops, AC
+overnight, 3 h / 6 h / 14.5 h battery sleeps).
+
+## 0.6.x candidates
+
+- PCI-PM L1.2 for the halt (opt-in, #7 vikenzo196): on top of
+  `-s0ixpcidump`, set L1SS Control 1 bit 0 (PCI-PM L1.2) on both ends of a
+  link whose endpoint is in D3hot, with T_POWER_ON / Common_Mode_Restore /
+  LTR L1.2 threshold computed like Linux `aspm_calc_l12_info()`; restore at
+  wake. Reported PC3 -> PC10 on an RPL-H NVMe link (00:06.0). Credit as
+  co-author if their code is used. Needs `-s0ixpcidump` data first.
+- `-s0ixmaskgpe` / GPE arming for GPIO-routed GPEs (#9): re-implement
+  ann0see's diagnostic on main (pad lookup via the DSDT's `GMXG`/`GINF`/
+  `GGPE`/`GADR`, `\_SB` scope without relying on `LID0`). Only once a
+  machine shows a real need (their A/B showed none).
+- WhateverXe runtime GPU stall on TGL (no sleep): bisect 0.8.2 -> 0.8.6 and
+  report upstream if it gets worse.
