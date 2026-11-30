@@ -2,7 +2,8 @@
 # sleep-loop.sh: repeat RTC-timed Deep Idle sleeps and log each result.
 #   sudo bash macos/sleep-loop.sh [seconds asleep, default 240] [count, default 5] [pause awake, default 60]
 # Each round: schedule an RTC wake, sleep, wait for the wake, then record the
-# battery, SLP_S0 residency, C-states, S0ixStandby's sleep trace and any new
+# battery, SLP_S0 residency, C-states, S0i2.0/S0i3.0 split (TGL/ADL/RPL), the
+# ISH suspend result (-s0ixishpm), S0ixStandby's sleep trace and any new
 # panic / GPU-restart report. Stops at the first new report. A hang stops the
 # script with the machine; the log (written and synced each round) shows how
 # far it got: ./sleep-loop-<date>.log
@@ -59,6 +60,8 @@ for i in $(seq 1 "$COUNT"); do
 	say "   woke $(date '+%H:%M:%S')  battery $(batt)"
 	say "   SLP_S0 $(prop 'Last residency us') us, C-states $(prop 'Last C-state percent')"
 	say "   wake source $(prop 'Last wake source'), trace $(prop 'Sleep trace now')"
+	lpm=$(prop 'Last LPM substates'); [ -n "$lpm" ] && say "   LPM $lpm"
+	ish=$(prop 'ISH PCI power state'); [ -n "$ish" ] && say "   ISH $ish"
 	r=$(newest_report "$STAMP")
 	if [ -n "$r" ]; then
 		say "   NEW REPORT: $r; stopping (run wake-report.sh)"; break

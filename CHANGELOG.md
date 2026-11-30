@@ -11,6 +11,8 @@
   functions.
 - `s0ix-test.sh quick`: also shows `ISH PCI PM` / `ISH PCI power state` and
   `HDA PCI power state`.
+- `sleep-loop.sh`: per round also the S0i2.0 / S0i3.0 split (`Last LPM
+  substates`) and the ISH suspend result, when available.
 
 ## 0.6.1 (2026-11-30)
 
