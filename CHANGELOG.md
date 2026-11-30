@@ -1,6 +1,22 @@
 # Changelog
 
-## 0.6.3 (unreleased)
+## 0.6.4 (unreleased)
+
+- New `-s0ixclkpm` (opt-in, with `-s0ixl12`): macOS never sets LnkCtl
+  *Enable Clock Power Management* (CLKREQ#), so `-s0ixl12` skipped links
+  whose endpoint had it off. With `-s0ixclkpm` a link whose endpoint
+  advertises Clock PM in LnkCap is admitted: at the sleep action ASPM L1 is
+  turned off on both ends while L1 PM Substates are programmed, CLKREQ# is
+  enabled on the endpoint, and the ASPM bits go back; at wake everything is
+  restored (endpoint first). Linux runs the same link with ClockPM+ and
+  reaches S0ix (#9, SM2268XT behind a Raptor Lake CPU root port).
+- `-s0ixl12`: LTR_L1.2_THRESHOLD now includes T_POWER_ON, as Linux
+  `aspm_calc_l12_info()` does (2 + 4 + CMRT + T_POWER_ON µs). Before it was
+  2 + 4 + CMRT; on #9's link 116 µs instead of Linux's 616 µs.
+- Without `-s0ixclkpm`, the `PCI-PM L1.2 (sleep)` reason now says when the
+  endpoint advertises Clock PM, pointing at the new option.
+
+## 0.6.3
 
 - New `-s0ixl12` (opt-in): PCI-PM L1.2 on root-port links whose endpoint is
   in D3hot at the Deep Idle sleep action, with Linux's `aspm_calc_l12_info()`

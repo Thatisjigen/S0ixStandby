@@ -49,6 +49,8 @@
 //              s0ixltrignore=N  PMC LTR_IGNORE |= N for the Deep Idle halt only
 //              -s0ixl12    PCI-PM L1.2 on eligible root-port links for the halt
 //                          (vikenzo196's S0ixSleep design, S0ixPci.cpp)
+//              -s0ixclkpm  with -s0ixl12: also enable CLKREQ# (LnkCtl Clock PM) on
+//                          endpoints that advertise it, for the halt only (#9)
 //              s0ixishdelay=S   -s0ixishpm bring-up not before S s of uptime (30)
 //              (default)   AMT Serial-over-LAN (00:16.3) to D3hot for the Deep
 //                          Idle halt, back to D0 at wake (#13); -s0ixnosold3 off
@@ -365,6 +367,7 @@ bool S0ixStandby::start(IOService *provider)
 	lanPM = bootArg("-s0ixlanpm") || lanS0ix;
 	pciDump = bootArg("-s0ixpcidump");
 	l12Enabled = bootArg("-s0ixl12");
+	l12ClkPM = l12Enabled && bootArg("-s0ixclkpm");
 	{ uint32_t m = 0; if (PE_parse_boot_argn("s0ixltrignore", &m, sizeof(m))) ltrIgnoreMask = m; }
 	{ uint32_t d = 0; if (PE_parse_boot_argn("s0ixishdelay", &d, sizeof(d)) && d <= 3600) ishDelayS = d; }
 	if (!solPM) setProperty("SOL PCI PM", "off (-s0ixnosold3)");
@@ -2499,9 +2502,9 @@ void S0ixStandby::publish()
 	}
 	publishLtr();
 	if (l12Enabled && l12Ran) {
-		char lb[128];
-		snprintf(lb, sizeof(lb), "%u link(s) set to PCI-PM L1.2 for the halt, %u already on, %u skipped (endpoint not in D3hot)",
-		         l12Applied, l12AlreadyOn, l12NotD3);
+		char lb[192];
+		snprintf(lb, sizeof(lb), "%u link(s) set to PCI-PM L1.2 for the halt (CLKREQ# enabled on %u by -s0ixclkpm), %u already on, %u skipped (endpoint not in D3hot)",
+		         l12Applied, l12ClkSet, l12AlreadyOn, l12NotD3);
 		setProperty("PCI-PM L1.2 last sleep", lb);
 	}
 	if (ltrIgnoreMask && ltrIgnoreDone) {

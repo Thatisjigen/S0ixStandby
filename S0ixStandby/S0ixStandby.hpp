@@ -354,11 +354,12 @@ private:
 	struct L12Link {
 		uint8_t port, ep;              // indexes into pci[]
 		uint32_t ctl1Port, ctl1Dev, ctl2, saved[4];
-		bool active;
+		uint16_t lnkSaved[2];          // -s0ixclkpm: LnkCtl of port, endpoint
+		bool active, clkpm;            // clkpm: CLKREQ# enabled by -s0ixclkpm
 	};
 	L12Link l12[kMaxL12] {};
-	uint32_t l12Count {0}, l12Applied {0}, l12AlreadyOn {0}, l12NotD3 {0};
-	bool l12Enabled {false}, l12Ran {false};
+	uint32_t l12Count {0}, l12Applied {0}, l12AlreadyOn {0}, l12NotD3 {0}, l12ClkSet {0};
+	bool l12Enabled {false}, l12Ran {false}, l12ClkPM {false};
 	void l12Setup();
 	void l12Apply();
 	void l12Restore();

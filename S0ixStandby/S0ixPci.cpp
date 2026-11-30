@@ -505,9 +505,22 @@ bool S0ixStandby::i219Eligible(const LanDev &l) const
 // and the endpoint's CLKREQ# enabled in LnkCtl (a sign the board routes it):
 //   CMRT  = the larger Common_Mode_Restore_Time of the two ends (port only)
 //   T_POWER_ON from the end with the longer time (both ends, Control 2)
-//   LTR_L1.2_THRESHOLD = 2 us + 4 us + CMRT, smallest scale that fits 10 bits
+//   LTR_L1.2_THRESHOLD = 2 us + 4 us + CMRT + T_POWER_ON, smallest scale that
+//   fits 10 bits (Linux aspm_calc_l12_info(); before 0.6.4 T_POWER_ON was
+//   left out)
 // Applied (Control 2 then Control 1, port first) only when the endpoint is in
 // D3hot; restored at wake (Control 1 then Control 2, endpoint first).
+//
+// -s0ixclkpm (with -s0ixl12): macOS never sets LnkCtl "Enable Clock Power
+// Management" (CLKREQ#), so the check above skips most links. With this
+// option a link whose endpoint advertises Clock PM in LnkCap (bit 18) is
+// admitted anyway, as Linux does (#9: the SM2268XT behind a CPU root port
+// runs ClockPM+ under Linux and reaches S0ix). For those links only, at the
+// sleep action: save LnkCtl of both ends, clear ASPM L1 on both (L1 PM
+// Substates may only be enabled while ASPM L1 is disabled, PCIe r6.0 5.5.4),
+// set Enable Clock PM on the endpoint, program Control 2 / Control 1, then
+// put the ASPM bits back (port first). At wake: ASPM L1 off, Control 1 /
+// Control 2 back, LnkCtl restored (endpoint first). Function 0 only.
 
 static uint32_t l12TPowerOnUs(uint32_t cap)
 {
@@ -531,12 +544,18 @@ void S0ixStandby::l12Setup()
 		PciRec &e = pci[d];
 		const char *why = nullptr;
 		uint32_t pc = 0, dc = 0;
+		bool clkpm = false;
 		if (!p.l1ssCap || !e.l1ssCap || !e.pmCap || !e.pcieCap) why = "no L1 PM Substates";
 		else {
 			pc = p.dev->configRead32(p.l1ssCap + 4);
 			dc = e.dev->configRead32(e.l1ssCap + 4);
 			if (!(pc & dc & 0x01) || !(pc & dc & 0x10)) why = "PCI-PM L1.2 not supported on both ends";
-			else if (!(e.dev->configRead16(e.pcieCap + 0x10) & (1u << 8))) why = "CLKREQ# not enabled on the endpoint";
+			else if (!(e.dev->configRead16(e.pcieCap + 0x10) & (1u << 8))) {
+				const bool capClk = (e.dev->configRead32(e.pcieCap + 0x0C) & (1u << 18)) != 0;
+				if (l12ClkPM && capClk) clkpm = true;
+				else why = capClk ? "CLKREQ# not enabled on the endpoint (it advertises Clock PM: -s0ixclkpm)"
+				                  : "CLKREQ# not enabled on the endpoint";
+			}
 		}
 		if (why) {
 			snCat(buf, sizeof(buf), n, snprintf(buf + n, sizeof(buf) - n, "%s%02x:%02x.%x -> %02x:00.0: %s",
@@ -545,11 +564,11 @@ void S0ixStandby::l12Setup()
 		}
 		L12Link &l = l12[l12Count++];
 		l = L12Link {};
-		l.port = (uint8_t)i; l.ep = (uint8_t)d;
+		l.port = (uint8_t)i; l.ep = (uint8_t)d; l.clkpm = clkpm;
 		uint32_t cmrt = ((pc >> 8) & 0xFF) > ((dc >> 8) & 0xFF) ? ((pc >> 8) & 0xFF) : ((dc >> 8) & 0xFF);
 		uint32_t tpo = l12TPowerOnUs(pc) >= l12TPowerOnUs(dc) ? pc : dc;
 		l.ctl2 = (((tpo >> 19) & 0x1F) << 3) | ((tpo >> 16) & 3);
-		uint64_t ns = (2ULL + 4ULL + cmrt) * 1000ULL;
+		uint64_t ns = (2ULL + 4ULL + cmrt + l12TPowerOnUs(tpo)) * 1000ULL;
 		uint32_t scale = 0, value = (uint32_t)ns;
 		static const uint64_t kUnit[6] = { 1, 32, 1024, 32768, 1048576, 33554432 };
 		while (scale < 5 && ns > kUnit[scale] * 0x3FF) { scale++; value = (uint32_t)((ns + kUnit[scale] - 1) / kUnit[scale]); }
@@ -557,8 +576,9 @@ void S0ixStandby::l12Setup()
 		l.ctl1Port = th | (cmrt << 8) | 0x01;
 		l.ctl1Dev = th | 0x01;
 		snCat(buf, sizeof(buf), n, snprintf(buf + n, sizeof(buf) - n,
-		      "%s%02x:%02x.%x -> %02x:00.0 %04x:%04x: armed (ctl1 port 0x%08x, device 0x%08x, ctl2 0x%02x, threshold %llu ns)",
-		      n ? "; " : "", p.bus, p.slot, p.fn, sec, e.vid, e.did, l.ctl1Port, l.ctl1Dev, l.ctl2, ns));
+		      "%s%02x:%02x.%x -> %02x:00.0 %04x:%04x: armed%s (ctl1 port 0x%08x, device 0x%08x, ctl2 0x%02x, threshold %llu ns)",
+		      n ? "; " : "", p.bus, p.slot, p.fn, sec, e.vid, e.did, clkpm ? " with CLKREQ# (-s0ixclkpm)" : "",
+		      l.ctl1Port, l.ctl1Dev, l.ctl2, ns));
 	}
 	setProperty("PCI-PM L1.2 (sleep)", n ? buf : "no eligible root-port link");
 	LOG("L1.2 %s", n ? buf : "no eligible link");
@@ -566,7 +586,7 @@ void S0ixStandby::l12Setup()
 
 void S0ixStandby::l12Apply()
 {
-	l12Applied = l12AlreadyOn = l12NotD3 = 0;
+	l12Applied = l12AlreadyOn = l12NotD3 = l12ClkSet = 0;
 	for (uint32_t i = 0; i < l12Count; i++) {
 		L12Link &l = l12[i];
 		l.active = false;
@@ -577,10 +597,25 @@ void S0ixStandby::l12Apply()
 		if ((p1 & 1) && (d1 & 1)) { l12AlreadyOn++; continue; }
 		l.saved[0] = p1; l.saved[1] = p.dev->configRead32(p.l1ssCap + 0x0C);
 		l.saved[2] = d1; l.saved[3] = e.dev->configRead32(e.l1ssCap + 0x0C);
+		if (l.clkpm) {
+			// ASPM L1 off on both ends while L1 PM Substates change, then
+			// Enable Clock PM (LnkCtl bit 8) on the endpoint.
+			l.lnkSaved[0] = p.dev->configRead16(p.pcieCap + 0x10);
+			l.lnkSaved[1] = e.dev->configRead16(e.pcieCap + 0x10);
+			e.dev->configWrite16(e.pcieCap + 0x10, (uint16_t)(l.lnkSaved[1] & ~0x0003u));
+			p.dev->configWrite16(p.pcieCap + 0x10, (uint16_t)(l.lnkSaved[0] & ~0x0003u));
+			e.dev->configWrite16(e.pcieCap + 0x10, (uint16_t)((l.lnkSaved[1] & ~0x0003u) | (1u << 8)));
+		}
 		p.dev->configWrite32(p.l1ssCap + 0x0C, l.ctl2);
 		e.dev->configWrite32(e.l1ssCap + 0x0C, l.ctl2);
 		p.dev->configWrite32(p.l1ssCap + 8, l.ctl1Port);
 		e.dev->configWrite32(e.l1ssCap + 8, l.ctl1Dev);
+		if (l.clkpm) {
+			// ASPM bits back, upstream component first; CLKREQ# stays enabled.
+			p.dev->configWrite16(p.pcieCap + 0x10, l.lnkSaved[0]);
+			e.dev->configWrite16(e.pcieCap + 0x10, (uint16_t)(l.lnkSaved[1] | (1u << 8)));
+			l12ClkSet++;
+		}
 		l.active = true;
 		l12Applied++;
 	}
@@ -593,10 +628,20 @@ void S0ixStandby::l12Restore()
 		L12Link &l = l12[i];
 		if (!l.active) continue;
 		PciRec &p = pci[l.port], &e = pci[l.ep];
+		if (l.clkpm) {
+			// ASPM L1 off while the substates are disabled again.
+			e.dev->configWrite16(e.pcieCap + 0x10, (uint16_t)((l.lnkSaved[1] & ~0x0003u) | (1u << 8)));
+			p.dev->configWrite16(p.pcieCap + 0x10, (uint16_t)(l.lnkSaved[0] & ~0x0003u));
+		}
 		e.dev->configWrite32(e.l1ssCap + 8, l.saved[2]);   // disable, endpoint first
 		p.dev->configWrite32(p.l1ssCap + 8, l.saved[0]);
 		e.dev->configWrite32(e.l1ssCap + 0x0C, l.saved[3]);
 		p.dev->configWrite32(p.l1ssCap + 0x0C, l.saved[1]);
+		if (l.clkpm) {
+			// Original LnkCtl (CLKREQ# off again, ASPM as macOS had it).
+			e.dev->configWrite16(e.pcieCap + 0x10, l.lnkSaved[1]);
+			p.dev->configWrite16(p.pcieCap + 0x10, l.lnkSaved[0]);
+		}
 		l.active = false;
 	}
 }
