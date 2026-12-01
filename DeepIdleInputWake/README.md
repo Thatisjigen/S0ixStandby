@@ -99,3 +99,10 @@ Dell Latitude 3420 (Core i5, Tiger Lake-U), macOS Tahoe 26.7.3 (25G342),
 VoodooPS2Controller 2.3.7, VoodooI2C 2.9.1 (ELAN I2C-HID trackpad on `TPD0`,
 GPIO pin 3 = GPP_B3, IRQ 14), S0ixStandby 0.5.19, WhateverXe 0.8.6 with #203:
 keyboard, trackpad, lid and power-button wakes from Deep Idle on battery.
+
+HP EliteBook 840 G8 (Core i7, Tiger Lake-LP), macOS Tahoe 26.7.3 (25G342),
+VoodooPS2Controller, VoodooI2C (Synaptics `TPD0` in polling mode, no
+VoodooGPIO), S0ixStandby 0.6.6, WhateverXe 0.8.6 with #203: keyboard wake
+works (`KbdState 1`, IRQ 1); no stray wakes and no effect on sleep depth
+(S0i3.0 97 % of SLP_S0 with keyboard wake armed). The trackpad can't wake
+in polling mode (`TpState 3`): it has no interrupt; use `-diwnotp`.

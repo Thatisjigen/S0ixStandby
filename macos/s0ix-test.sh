@@ -18,7 +18,7 @@
 #                      ("YYYY-MM-DD HH:MM", default: this boot)
 #   stall              at a GPU stall, BEFORE restarting: WhateverXe state,
 #                      display power, recent display/sleep events, to a file
-#   wifi [time]        Wi-Fi reconnect timeline after the last wake (or a time)
+#   wifi [time]        Wi-Fi reconnect timeline after the last full wake (or a time)
 #   all                quick + pci + gpu
 #
 # Output goes to the screen and to ./s0ix-test-<date>.log (appended).
@@ -121,7 +121,9 @@ cmd_night() {
 	if [ -z "$start" ]; then echo "no user sleep in the pmset log" | out; rm -f /tmp/s0ix-test-pm.$$; return; fi
 	local st; st=$(echo "$start" | cut -c1-19)
 	awk -v st="$st" 'substr($0,1,19) >= st' /tmp/s0ix-test-pm.$$ > /tmp/s0ix-test-pm2.$$
-	local wake; wake=$(grep -E "Wake from" /tmp/s0ix-test-pm2.$$ | head -1)
+	# The first full wake ends the sleep; "DarkWake from" lines also contain
+	# "Wake from", so match the log's type column ("+0200 Wake   Wake from").
+	local wake; wake=$(grep -E '[+-][0-9]{4} Wake +Wake from' /tmp/s0ix-test-pm2.$$ | head -1)
 	local darks; darks=$(grep -c "DarkWake from" /tmp/s0ix-test-pm2.$$)
 	{
 	echo "slept: $start" | cut -c1-140
@@ -184,7 +186,7 @@ cmd_stall() {
 
 cmd_wifi() {
 	local w=${1:-}
-	if [ -z "$w" ]; then w=$(pmset -g log | grep -E "Wake from" | tail -1 | cut -c1-19); fi
+	if [ -z "$w" ]; then w=$(pmset -g log | grep -E '[+-][0-9]{4} Wake +Wake from' | tail -1 | cut -c1-19); fi
 	[ -n "$w" ] || { echo "no wake found"; return; }
 	hdr "wifi after $w"
 	log show --start "$w" --style compact 2>/dev/null \

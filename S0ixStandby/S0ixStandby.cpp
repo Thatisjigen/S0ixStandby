@@ -51,7 +51,7 @@
 //                          (vikenzo196's S0ixSleep design, S0ixPci.cpp)
 //              -s0ixclkpm  with -s0ixl12: also enable CLKREQ# (LnkCtl Clock PM) on
 //                          endpoints that advertise it, for the halt only (#9)
-//              s0ixishdelay=S   -s0ixishpm bring-up not before S s of uptime (30)
+//              s0ixishdelay=S   -s0ixishpm bring-up not before S s awake (30)
 //              (default)   AMT Serial-over-LAN (00:16.3) to D3hot for the Deep
 //                          Idle halt, back to D0 at wake (#13); -s0ixnosold3 off
 //              (default)   clear HPET comparators that equal the stopped main
@@ -1217,12 +1217,14 @@ void S0ixStandby::setupIshPM()
 	if (!ishPM || ishSearched) return;
 	{
 		// Some RPL ISH firmware wedges when brought up too soon after a cold
-		// power-on (#7): wait s0ixishdelay seconds (default 30) of uptime.
+		// power-on (#7): wait s0ixishdelay seconds (default 30). Counted in
+		// mach_absolute_time, which stops during Deep Idle: awake time, so
+		// never sooner than the same wall-clock time after boot.
 		uint64_t ns = 0;
 		absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
 		if (ns / 1000000000ULL < ishDelayS) {
 			char nb[96];
-			snprintf(nb, sizeof(nb), "pending: bring-up after %u s of uptime (s0ixishdelay)", ishDelayS);
+			snprintf(nb, sizeof(nb), "pending: bring-up after %u s awake since boot (s0ixishdelay)", ishDelayS);
 			setProperty("ISH PCI PM", nb);
 			return;
 		}

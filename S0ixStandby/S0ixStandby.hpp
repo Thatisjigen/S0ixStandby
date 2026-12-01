@@ -327,7 +327,7 @@ private:
 	UInt8 ishPmCap {0};
 	uint16_t ishDid {0}, ishPmSleep {0xFFFF};
 	uint32_t ishResetId {0xFFFFFFFFu}, ishFwPre {0}, ishFwPost {0}, ishAckCount {0};
-	uint32_t ishDelayS {30};   // s0ixishdelay=<s>: earliest bring-up, seconds after boot
+	uint32_t ishDelayS {30};   // s0ixishdelay=<s>: earliest bring-up, seconds awake since boot
 	void setupIshPM();
 	bool ishWaitDrblClear(uint32_t maxMs);
 	void ishSendPacket(const uint32_t *words, uint32_t nWords, uint32_t drbl);

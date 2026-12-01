@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.6.6 (unreleased)
+## 0.6.7 (unreleased)
+
+- `s0ix-test.sh night` / `wifi`: only full wakes count (a DarkWake line
+  also contains "Wake from", so a DarkWake right after closing the lid ended
+  the night at 0 h).
+- `s0ixishdelay`: documented and reported as seconds **awake** since boot
+  (`mach_absolute_time` stops during Deep Idle); the pending text says so.
+- DeepIdleInputWake README: second tested machine, HP EliteBook 840 G8
+  (keyboard wake works, no stray wakes, S0i3.0 unaffected; trackpad in
+  VoodooI2C polling mode can't wake).
+
+## 0.6.6 (2026-12-01)
 
 Two contributions by agostino64 (Dell Latitude 3420, Tiger Lake-U):
 
