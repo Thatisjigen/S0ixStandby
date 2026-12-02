@@ -26,15 +26,19 @@
 //              (default)   Intel Gen11/12 iGPU: full GT reset at a Deep Idle wake,
 //                          before drivers, when the GPU kept its state (S0ixGPU.cpp);
 //                          skipped when WhateverXe reports TGLS0SleepHookRouted
-//              -s0ixnogpureset  never reset the GPU
+//              -s0ixnogpureset  never reset the GPU (Alder / Raptor Lake: the GPU is
+//                          left alone by default, -s0ixgpureset or -s0ixgpuprobe
+//                          bring the GPU code back)
 //              -s0ixgpureset    reset even when WhateverXe keeps the retained GT
 //              -s0ixwifipm let IOPCIFamily put the Wi-Fi PCI function in D3 for
 //                          sleep (enablePCIPowerManagement), with _PS3 and config
-//                          restore on wake (experimental)
+//                          restore on wake (experimental; on by default on Alder /
+//                          Raptor Lake)
 //              -s0ixhdapm  restore Intel cAVS/HDA (00:1f.3) PCI CGCTL (0x48)
 //                          clock-gating bits (0x00FB09FF) and PGCTL (0x44) across
 //                          Deep Idle, restoring saved values on wake (s0ixhdacg=N
-//                          and s0ixhdapg=N override CGCTL/PGCTL)
+//                          and s0ixhdapg=N override CGCTL/PGCTL). Alder / Raptor
+//                          Lake without it: CGCTL mask 0x003F01FF and PGCTL 0
 //              -s0ixishpm  boot Intel ISH (00:12.0) once while awake and send
 //                          ISHTP suspend (D0i3) / resume across Deep Idle (#7)
 //              -s0ixpwrbtnwake  experimental: set PM1_EN.PWRBTN_EN for the Deep
@@ -331,7 +335,9 @@ static uint32_t cstateSupport(uint32_t &modelOut)
 // out there; display off/on and Microsoft's modern standby entry/exit run.
 static const uint32_t kFnNoLps0 = (1U << kFnDisplayOff) | (1U << kFnDisplayOn) |
                                   (1U << kFnMsSleepEntry) | (1U << kFnMsSleepExit);   // 0x198
-static bool cpuLatchesDpof()
+// Alder Lake and Raptor Lake: the CPUs whose IOM latches DPOF, and the ones
+// that get the defaults below (s0ixfn, GPU, Wi-Fi, HDA).
+static bool cpuAlderRaptor()
 {
 	uint32_t model = 0;
 	if (!cstateSupport(model)) return false;
@@ -377,11 +383,20 @@ bool S0ixStandby::start(IOService *provider)
 	// the full probe (canary, NVRAM record); -s0ixgpureset forces the reset
 	// even when WhateverXe reports that it keeps the retained GT
 	// (TGLS0SleepHookRouted, see gpuDriverKeepsState).
+	//
+	// Alder Lake and Raptor Lake: the setup these laptops run every day is
+	// the default, so their boot entry needs no s0ix arguments. The GPU is
+	// left alone (no mapping, no forcewake: the wake-time reset is off there
+	// anyway), the Wi-Fi function goes to D3 for sleep, and the HDA clock
+	// gating (CGCTL mask 0x003F01FF) and DSP power gating (PGCTL 0) run for
+	// the halt. Each argument still overrides its part.
+	const bool alderRaptor = cpuAlderRaptor();
 	gpuProbe = bootArg("-s0ixgpuprobe");
 	gpuReset = !bootArg("-s0ixnogpureset");
 	gpuResetForced = bootArg("-s0ixgpureset");
-	wifiPM = bootArg("-s0ixwifipm");
-	hdaCgMask = bootArg("-s0ixhdapm") ? 0x00FB09FFu : 0u;
+	if (alderRaptor && !gpuResetForced) gpuReset = false;
+	wifiPM = bootArg("-s0ixwifipm") || alderRaptor;
+	hdaCgMask = bootArg("-s0ixhdapm") ? 0x00FB09FFu : (alderRaptor ? 0x003F01FFu : 0u);
 	ishPM = bootArg("-s0ixishpm");
 	solPM = !bootArg("-s0ixnosold3");   // on by default since 0.5.15
 	lanS0ix = bootArg("-s0ixlans0ix");
@@ -395,14 +410,15 @@ bool S0ixStandby::start(IOService *provider)
 	{ uint32_t m = 0; if (PE_parse_boot_argn("s0ixhdacg", &m, sizeof(m))) hdaCgMask = m; }
 	// s0ixhdapg=0xNN: PGCTL value for the halt instead of ADSPPGD=0/LSRMD=1
 	// (HDA power gating for S0i3.0, brandonedley #7); needs -s0ixhdapm.
-	{ uint32_t v = 0; if (PE_parse_boot_argn("s0ixhdapg", &v, sizeof(v))) { hdaPgValue = v; hdaPgSet = true; } }
+	{ uint32_t v = 0; if (PE_parse_boot_argn("s0ixhdapg", &v, sizeof(v))) { hdaPgValue = v; hdaPgSet = true; }
+	  else if (alderRaptor) { hdaPgValue = 0; hdaPgSet = true; } }
 	refclkWA = bootArg("-s0ixrefclk");
 	acNoRtc = bootArg("-s0ixacnortc");
 	ecWake = bootArg("-s0ixecwake");
 	uint32_t fn = 0;
 	if (PE_parse_boot_argn("s0ixfn", &fn, sizeof(fn)))
 		fnAllow = fn;
-	else if (cpuLatchesDpof())
+	else if (alderRaptor)
 		fnAllow = kFnNoLps0;
 
 	if (!gLogLock) gLogLock = IOSimpleLockAlloc();
