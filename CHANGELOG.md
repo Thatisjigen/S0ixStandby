@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.6.9 (unreleased)
+## 0.6.10 (unreleased)
+
+- `s0ix-test.sh night` / `wifi`: the 0.6.7 full-wake match expected spaces,
+  but `pmset -g log` separates the type column with a tab, so `night`
+  reported "woke: (not yet)". It now matches any whitespace, and "dark
+  wakes in between" counts only those before that wake.
+
+## 0.6.9 (2026-12-02)
 
 - `-s0ixpcidump` (#9): `PCIe link PM at sleep` now reads L1 PM Substates
   Control 2 at the sleep action (it printed the awake value), and every

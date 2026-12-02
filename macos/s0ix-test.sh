@@ -122,9 +122,12 @@ cmd_night() {
 	local st; st=$(echo "$start" | cut -c1-19)
 	awk -v st="$st" 'substr($0,1,19) >= st' /tmp/s0ix-test-pm.$$ > /tmp/s0ix-test-pm2.$$
 	# The first full wake ends the sleep; "DarkWake from" lines also contain
-	# "Wake from", so match the log's type column ("+0200 Wake   Wake from").
-	local wake; wake=$(grep -E '[+-][0-9]{4} Wake +Wake from' /tmp/s0ix-test-pm2.$$ | head -1)
-	local darks; darks=$(grep -c "DarkWake from" /tmp/s0ix-test-pm2.$$)
+	# "Wake from", so match the type column ("+0200 Wake<TAB>Wake from"; pmset
+	# separates the columns with spaces and a tab).
+	local wake; wake=$(grep -E '[+-][0-9]{4}[[:space:]]+Wake[[:space:]]+Wake from' /tmp/s0ix-test-pm2.$$ | head -1)
+	# Dark wakes between the sleep and that wake (all of them if not woken yet).
+	local wt; wt=$(echo "$wake" | cut -c1-19)
+	local darks; darks=$(awk -v wt="$wt" '/DarkWake from/ && (wt == "" || substr($0,1,19) < wt) {n++} END{print n+0}' /tmp/s0ix-test-pm2.$$)
 	{
 	echo "slept: $start" | cut -c1-140
 	echo "woke:  ${wake:-(not yet)}" | cut -c1-140
@@ -186,7 +189,7 @@ cmd_stall() {
 
 cmd_wifi() {
 	local w=${1:-}
-	if [ -z "$w" ]; then w=$(pmset -g log | grep -E '[+-][0-9]{4} Wake +Wake from' | tail -1 | cut -c1-19); fi
+	if [ -z "$w" ]; then w=$(pmset -g log | grep -E '[+-][0-9]{4}[[:space:]]+Wake[[:space:]]+Wake from' | tail -1 | cut -c1-19); fi
 	[ -n "$w" ] || { echo "no wake found"; return; }
 	hdr "wifi after $w"
 	log show --start "$w" --style compact 2>/dev/null \
