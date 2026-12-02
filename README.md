@@ -36,6 +36,7 @@ HP EliteBook 840 G8 (Tiger Lake), macOS Tahoe 26.7.1, OpenCore 1.0.8.
 | Lid wake (HP 840 G8) | Only the power button wakes: the lid is an EC event, the lid device has no `_PRW`, and macOS arms only wake GPEs that come from a `_PRW` (#7). [`acpi/SSDT-LIDWAKE`](acpi/SSDT-LIDWAKE.dsl) adds one and the lid then wakes the machine, but **don't use it on the 840 G8**: some lid/EC wakes become 45 s dark wakes (also on battery), and the re-sleep after one hangs `GFX0()` (on AC after 31 s with the lid closed; on battery overnight, when the lid was opened). `-s0ixecwake` alone doesn't help: its bit is cleared before the halt |
 | Rare dark display after wake | Seen twice, not reproducible with the same settings; please report with `macos/wake-report.sh` (use the issue form) |
 | Wi-Fi after wake | AirportItlwm reconnects after every wake (it stops the firmware for sleep) |
+| Wi-Fi driver and SLP_S0 | **AirportItlwm**: CNVi may show in the halt list without blocking SLP_S0. **itlwm** (the Ethernet build) doesn't stop the NIC for sleep; on Alder Lake-P its live firmware kept SLP_S0 at 0 until itlwm was removed (#19, [FINDINGS §16](docs/FINDINGS.md#16-itlwm-vs-airportitlwm-cnvi-firmware-and-slp_s0-on-alder-lake-p-2026-12-02-19)). `Wi-Fi driver` in the status output names the driver. |
 
 ## How it works
 

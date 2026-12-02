@@ -460,13 +460,15 @@ bool S0ixStandby::start(IOService *provider)
 	}
 	setProperty("D3 unbound devices", d3Unbound);
 
-	if (wifiPM && workLoop) {
-		// The Wi-Fi driver must be attached first: set up 30 s after boot.
+	if (workLoop) {
+		// The Wi-Fi driver must be attached first: look 30 s after boot (the
+		// driver report always; -s0ixwifipm's D3 setup only with that flag).
 		wifiTimer = IOTimerEventSource::timerEventSource(this, &S0ixStandby::wifiTimerFired);
 		if (wifiTimer && workLoop->addEventSource(wifiTimer) != kIOReturnSuccess)
 			OSSafeReleaseNULL(wifiTimer);
 		if (wifiTimer) wifiTimer->setTimeoutMS(30000);
-		setProperty("Wi-Fi PCI PM", "pending (set up 30 s after boot)");
+		if (wifiPM) setProperty("Wi-Fi PCI PM", "pending (set up 30 s after boot)");
+		setProperty("Wi-Fi driver", "pending (checked 30 s after boot)");
 	}
 
 	if (acNoRtc) {
@@ -1018,9 +1020,76 @@ void S0ixStandby::scanUnbound()
 
 void S0ixStandby::wifiTimerFired(OSObject *owner, IOTimerEventSource *)
 {
-	if (S0ixStandby *self = OSDynamicCast(S0ixStandby, owner))
-		if (!self->setupWifiPM() && ++self->wifiTries < 6 && self->wifiTimer)
-			self->wifiTimer->setTimeoutMS(10000);
+	S0ixStandby *self = OSDynamicCast(S0ixStandby, owner);
+	if (!self) return;
+	bool done = self->wifiDriverReport();
+	if (self->wifiPM && !self->wifiPMDone) self->wifiPMDone = self->setupWifiPM();
+	if ((!done || (self->wifiPM && !self->wifiPMDone)) && ++self->wifiTries < 6 && self->wifiTimer)
+		self->wifiTimer->setTimeoutMS(10000);
+}
+
+// Which driver owns the Wi-Fi function (#19). itlwm (the IOEthernetController
+// build) acks setPowerState(Off) without stopping the NIC, so on Alder Lake-P
+// the CNVi firmware stays live and keeps SLP_S0 at 0 (LPM_STATUS_3[8] ->
+// LPM_STATUS_0[30]); AirportItlwm stops the adapter for sleep. Reports the
+// class names of the function's driver and the driver's own clients.
+static bool hasSub(const char *s, const char *f)
+{
+	size_t fl = strlen(f);
+	for (; *s; s++) if (!strncmp(s, f, fl)) return true;
+	return false;
+}
+
+static void appendClass(char *out, size_t cap, size_t &n, IORegistryEntry *e)
+{
+	if (!e || n >= cap) return;
+	const char *name = e->getMetaClass()->getClassName();
+	if (hasSub(out, name)) return;
+	int w = snprintf(out + n, cap - n, "%s%s", n ? "/" : "", name);
+	if (w > 0) n = (size_t)w < cap - n ? n + (size_t)w : cap - 1;
+}
+
+bool S0ixStandby::wifiDriverReport()
+{
+	OSDictionary *match = serviceMatching("IOPCIDevice");
+	if (!match) return false;
+	OSIterator *it = getMatchingServices(match);
+	match->release();
+	if (!it) return false;
+	char buf[192]; buf[0] = 0;
+	bool found = false;
+	while (OSObject *o = it->getNextObject()) {
+		IOPCIDevice *dev = OSDynamicCast(IOPCIDevice, o);
+		if (!dev || (dev->configRead32(kIOPCIConfigClassCode) >> 16) != 0x0280) continue;
+		uint32_t id = dev->configRead32(kIOPCIConfigVendorID);
+		char names[96]; names[0] = 0; size_t nn = 0;
+		if (OSIterator *c = dev->getChildIterator(gIOServicePlane)) {
+			while (IORegistryEntry *ch = OSDynamicCast(IORegistryEntry, c->getNextObject())) {
+				if (!OSDynamicCast(IOService, ch)) continue;
+				appendClass(names, sizeof(names), nn, ch);
+				if (OSIterator *g = ch->getChildIterator(gIOServicePlane)) {
+					while (IORegistryEntry *gc = OSDynamicCast(IORegistryEntry, g->getNextObject()))
+						if (OSDynamicCast(IOService, gc) &&   // skip the network interface nubs
+						    !hasSub(gc->getMetaClass()->getClassName(), "Interface"))
+							appendClass(names, sizeof(names), nn, gc);
+					g->release();
+				}
+			}
+			c->release();
+		}
+		const bool airport = hasSub(names, "AirportItlwm");
+		const bool itlwm = !airport && hasSub(names, "itlwm");
+		snprintf(buf, sizeof(buf), "%02x:%02x.%x %04x:%04x: %s%s",
+		         dev->getBusNumber(), dev->getDeviceNumber(), dev->getFunctionNumber(),
+		         id & 0xFFFF, id >> 16, names[0] ? names : "no driver",
+		         itlwm ? " (itlwm doesn't stop the NIC for sleep: CNVi can keep SLP_S0 at 0, #19)" : "");
+		found = names[0] != 0;
+		break;
+	}
+	it->release();
+	setProperty("Wi-Fi driver", buf[0] ? buf : "no Wi-Fi function (PCI class 0x0280)");
+	if (buf[0]) LOG("Wi-Fi driver %s", buf);
+	return found || !buf[0];
 }
 
 // Wi-Fi = PCI class 0x0280 (network, other) with a driver attached.

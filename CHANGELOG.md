@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.6.10 (unreleased)
+## 0.6.11 (unreleased)
+
+- New property `Wi-Fi driver` (always, checked 30 s after boot): the PCI
+  network function and the class names of its driver, with a note when it
+  is itlwm, whose sleep doesn't stop the NIC and on Alder Lake-P kept
+  SLP_S0 at 0 (#19). `s0ix-test.sh quick` prints it.
+- `s0ix-test.sh night`: on AC at both ends it says so instead of printing
+  a negative %/h.
+- FINDINGS §16 (#19): itlwm vs AirportItlwm sleep, the `LPM_STATUS_3[8]` ->
+  `LPM_STATUS_0[30]` chain from the BIOS LPMR table, and cold CNVi Bluetooth
+  holding the USB2 PLL. README: Wi-Fi driver row.
+
+## 0.6.10 (2026-12-02)
 
 - `s0ix-test.sh night` / `wifi`: the 0.6.7 full-wake match expected spaces,
   but `pmset -g log` separates the type column with a tab, so `night`

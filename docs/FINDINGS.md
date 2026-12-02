@@ -645,6 +645,43 @@ blocking. With `-s0ixishpm s0ixishdelay=240` the ISH (8086:a0fc) came up
 288.4 s** (97 % of SLP_S0, 99.3 % of the sleep), against 0 s S0i3.0 without
 it. Power difference over a long sleep: still to measure.
 
+## 16. itlwm vs AirportItlwm: CNVi firmware and SLP_S0 on Alder Lake-P (2026-12-02, #19)
+
+williamleecn, ASUS VivoBook K3402ZA (i5-12500H, ADL-P, AX211 CNVi
+`8086:51f0`), macOS 15.2, S0ixStandby 0.6.7, **itlwm 2.3.0** (the
+IOEthernetController build, not AirportItlwm). PC10 99 % but SLP_S0 = 0 and
+the PMC stage counters frozen, also with `-s0ixwifipm` (00:14.3 in D3hot).
+The only change in a controlled A/B was itlwm.kext disabled (so `-s0ixd3`
+puts the unbound 00:14.3 in D3hot): **SLP_S0 11.027 s of an 11.040 s halt**,
+S0i2.0 99.9 %.
+
+- **Cause (their disassembly of itlwm 2.3.0):** `itlwm::setPowerStateOff()`
+  only stores the power state and acks; it never stops the adapter, so the
+  AX211 firmware stays live through sleep. AirportItlwm's path (§7, §10)
+  calls `disableAdapter()` → `iwx_stop()`. PCI D3hot does not stop running
+  firmware.
+- **Chain (latched LPM status vs the BIOS LPMR table, `\LPMR`, `PEPD._DSM`
+  fn 1):** live firmware holds `LPM_STATUS_3[8]` (CNVi VNN request) at 1,
+  which leaves `LPM_STATUS_0[30]` = 0 (and `LPM_STATUS_1[17]` OPIDMI_PG = 0).
+  `LPM_STATUS_0[30]` is **required for S0i2.0** in this machine's LPMR
+  but unnamed in Linux `tgl.c`, so Linux `substate_requirements` doesn't
+  show it. Same cascade shape as HDA `CGCTL` = 0 (#10). Confirmed live on
+  Linux 6.14 by unloading/reloading iwlwifi.
+- **S0i3.0** (Linux 98.9 % on the same machine): without itlwm, only
+  `LPM_STATUS_1[30]` and `LPM_STATUS_4[6]` (`CNVI_REQ_STS_6`) were missing,
+  both owned by the CNVi Wi-Fi.
+- **Cold CNVi Bluetooth:** 8087:0033 left in ROM bootloader mode (no firmware
+  loaded) holds `USB2PLL_OFF_STS` (`LPM_STATUS_0[18]`, S0i2.0 requirement)
+  and `XTAL_USB2PLL_OFF_STS` (`0[31]`) at 0, PWRM+0x1434 = `0x01e0`, even with
+  xHCI gated. Loading the firmware (IntelBluetoothFirmware + IntelBTPatcher +
+  BlueToolFixup) cleared it; reproduced both ways on Linux.
+
+Open: whether AirportItlwm on ADL-P also clears `LPM_STATUS_3[8]` (its sleep
+uses the same `iwx_stop_device()`, which the reporter found re-arms MSI-X at
+its end), and a real `setPowerStateOff()` in itlwm. The fix belongs in the
+Wi-Fi driver. Since 0.6.11 the status output names the Wi-Fi driver
+(`Wi-Fi driver`), with a note when it is itlwm.
+
 ## Still to capture
 
 - A 30–60 min run of `s2idle-test.sh` for a tighter power number.

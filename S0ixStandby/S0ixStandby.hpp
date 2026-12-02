@@ -253,6 +253,8 @@ private:
 	uint16_t wifiPmcsrSleep {0xFFFF}, wifiPmcsrWake {0xFFFF};
 	static void wifiTimerFired(OSObject *owner, IOTimerEventSource *sender);
 	bool setupWifiPM();
+	bool wifiPMDone {false};
+	bool wifiDriverReport();
 
 	// -s0ixhdapm: Intel cAVS/HDA (00:1f.3) clock/power gating across Deep Idle.
 	// AppleHDAController leaves PCI CGCTL (0x48) at 0x00000000 in D3hot, keeping

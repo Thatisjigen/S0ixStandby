@@ -61,7 +61,7 @@ cmd_quick() {
 	hdr "quick"
 	{
 	echo "kexts: $(kextstat 2>/dev/null | grep -Eo '(S0ixStandby|WhateverXe) \([0-9.]+\)' | tr '\n' ' ')"
-	bash "$HERE/s0ix-status.sh" 2>/dev/null | grep -E 'S0ix \(SLP_S0\)|Asleep \(TSC\)|"Last LPM substates"|"Last C-state percent"|GPU reset =|retained-GT hook \(|"Last wake source"|"Sleep count"|"Last SLP_S0 blockers at halt"|"LAN PCI power state"|"LTR ignore last sleep"|"ISH PCI|"HDA PCI power state"'
+	bash "$HERE/s0ix-status.sh" 2>/dev/null | grep -E 'S0ix \(SLP_S0\)|Asleep \(TSC\)|"Last LPM substates"|"Last C-state percent"|GPU reset =|retained-GT hook \(|"Last wake source"|"Sleep count"|"Last SLP_S0 blockers at halt"|"LAN PCI power state"|"LTR ignore last sleep"|"ISH PCI|"HDA PCI power state"|"Wi-Fi driver"'
 	echo "last sleep/wake:"
 	pmset -g log | grep -E "Entering Sleep|Wake from|DarkWake from" | tail -3 | sed 's/^/  /'
 	echo "new reports this boot:"
@@ -138,8 +138,10 @@ cmd_night() {
 			cmd="date -j -f \"%Y-%m-%d %H:%M:%S\" \"" substr(b,1,19) "\" +%s"; cmd | getline e; close(cmd);
 			match(a,/Charge:[0-9]+/); ca=substr(a,RSTART+7,RLENGTH-7);
 			match(b,/Charge:[0-9]+/); cb=substr(b,RSTART+7,RLENGTH-7);
+			ac=(a ~ /Using AC/ && b ~ /Using AC/);
 			h=(e-s)/3600; printf "length %.2f h, gauge %s%% -> %s%%", h, ca, cb;
-			if (h>0 && ca!="" && cb!="") printf " = %.2f %%/h", (ca-cb)/h; printf "\n" }'
+			if (ac) printf " (on AC: no drain figure)";
+			else if (h>0 && ca!="" && cb!="") printf " = %.2f %%/h", (ca-cb)/h; printf "\n" }'
 	fi
 	} | out
 	rm -f /tmp/s0ix-test-pm.$$ /tmp/s0ix-test-pm2.$$
