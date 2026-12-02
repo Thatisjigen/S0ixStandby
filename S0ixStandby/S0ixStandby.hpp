@@ -292,7 +292,9 @@ private:
 		uint32_t ctrlExt;
 		uint32_t cfg[16];
 		bool d3Set, d3Done, bmeCleared, drvCleared, drvRestore, restored;
+		bool mseSleep, mseWake;     // Memory Space Enable set by us for the MMIO (#14)
 		const char *note;
+		char diag[96];              // "CTRL_EXT not readable (...)" details
 		// -s0ixlans0ix (S0ixPci.cpp): e1000e S0ix flow for the PCH I219
 		uint8_t i219Gen;            // 0 none, 1 CNP..TGP (driver flow), 2 ADP+ (ME flow if FW valid)
 		uint64_t mapLen;

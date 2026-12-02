@@ -1474,6 +1474,7 @@ void S0ixStandby::lanSleep()
 	for (uint32_t k = 0; k < lanCount; k++) {
 		LanDev &l = lan[k];
 		l.d3Set = l.d3Done = l.bmeCleared = l.drvCleared = l.restored = false;
+		l.mseSleep = l.mseWake = false;
 		l.s0ixDone = l.s0ixMe = l.s0ixPhyOk = false;
 		l.s0ixNote = l.s0ixExitNote = nullptr;
 		l.note = "";
@@ -1488,7 +1489,21 @@ void S0ixStandby::lanSleep()
 				l.note = "DRV_LOAD left (no No_Soft_Reset)";
 			} else {
 				if (!d0) { l.dev->configWrite16(l.pmCap + 4, (uint16_t)(l.pmSleep & ~0x8003u)); IODelay(10000); }
+				// A driver's sleep may write only PMCSR, or also clear Memory
+				// Space Enable: then every MMIO read is all ones (#14). Enable
+				// it for our accesses; Command is put back below.
+				if (!(l.cmdSleep & kIOPCICommandMemorySpace)) {
+					l.dev->configWrite16(kIOPCIConfigCommand,
+					                     (uint16_t)((l.cmdSleep & ~kIOPCICommandBusMaster) | kIOPCICommandMemorySpace));
+					l.mseSleep = true;
+				}
 				l.ctrlExt = l.reg[kLanCtrlExt / 4];
+				if (l.ctrlExt == 0xFFFFFFFF) {
+					snprintf(l.diag, sizeof(l.diag), "CTRL_EXT not readable (Command 0x%04x, PMCSR 0x%04x, BAR0 0x%08x)",
+					         l.dev->configRead16(kIOPCIConfigCommand), l.dev->configRead16(l.pmCap + 4),
+					         l.dev->configRead32(kIOPCIConfigBaseAddress0));
+					l.note = l.diag;
+				}
 				if (l.ctrlExt != 0xFFFFFFFF && (l.ctrlExt & kLanDrvLoad)) {
 					l.reg[kLanCtrlExt / 4] = l.ctrlExt & ~kLanDrvLoad;
 					l.drvCleared = true;
@@ -1498,8 +1513,13 @@ void S0ixStandby::lanSleep()
 					l.s0ixNote = i219Entry(l);
 					l.s0ixDone = true;
 				}
+				if (l.mseSleep) l.dev->configWrite16(kIOPCIConfigCommand, l.cmdSleep);
 				if (!d0) l.dev->configWrite16(l.pmCap + 4, (uint16_t)((l.pmSleep & ~0x8003u) | 3u));
 			}
+			LOG("LAN %02x:%02x.%x sleep: D%u, Command 0x%04x%s, CTRL_EXT 0x%08x%s%s%s",
+			    l.bus, l.slot, l.fn, l.pmSleep & 3, l.cmdSleep, l.mseSleep ? " (memory space enabled for MMIO)" : "",
+			    l.ctrlExt, l.drvCleared ? ", DRV_LOAD cleared" : "",
+			    l.s0ixNote ? ", " : "", l.s0ixNote ? l.s0ixNote : (l.note && l.note[0] ? l.note : ""));
 		}
 		// Left in D0 by its driver: to D3hot, header kept for the wake.
 		if (d0) {
@@ -1549,8 +1569,16 @@ void S0ixStandby::lanWake()
 				l.s0ixExitNote = "S0ix exit skipped (no No_Soft_Reset)";
 			} else {
 				if (inD3) { l.dev->configWrite16(l.pmCap + 4, (uint16_t)(pm & ~0x8003u)); IODelay(10000); }
+				uint16_t cmd = l.dev->configRead16(kIOPCIConfigCommand);
+				if (!(cmd & kIOPCICommandMemorySpace)) {
+					l.dev->configWrite16(kIOPCIConfigCommand, (uint16_t)(cmd | kIOPCICommandMemorySpace));
+					l.mseWake = true;
+				}
 				l.s0ixExitNote = l.reg[kLanCtrlExt / 4] == 0xFFFFFFFF ? "S0ix exit: MMIO not readable" : i219Exit(l);
+				if (l.mseWake) l.dev->configWrite16(kIOPCIConfigCommand, cmd);
 				if (inD3) l.dev->configWrite16(l.pmCap + 4, (uint16_t)((pm & ~0x8003u) | 3u));
+				LOG("LAN %02x:%02x.%x wake: %s%s", l.bus, l.slot, l.fn, l.s0ixExitNote,
+				    l.mseWake ? " (memory space enabled for MMIO)" : "");
 			}
 		}
 		l.drvRestore = l.drvCleared;
@@ -1561,7 +1589,7 @@ void S0ixStandby::lanWake()
 void S0ixStandby::lanLate()
 {
 	if (!lanPM || !lanCount || !lanSleepValid) return;
-	char buf[720]; size_t n = 0; buf[0] = 0;
+	char buf[1024]; size_t n = 0; buf[0] = 0;
 	for (uint32_t k = 0; k < lanCount && n + 1 < sizeof(buf); k++) {
 		LanDev &l = lan[k];
 		const char *drv = "";
@@ -1573,8 +1601,9 @@ void S0ixStandby::lanLate()
 			else { l.reg[kLanCtrlExt / 4] = v | kLanDrvLoad; drv = ", DRV_LOAD restored"; l.drvRestore = false; }
 		}
 		snAdd(n, sizeof(buf), snprintf(buf + n, sizeof(buf) - n,
-		      "%s%02x:%02x.%x: D%u at the sleep action, D%u during the halt%s%s%s%s%s%s%s%s%s%s%s",
-		      k ? "; " : "", l.bus, l.slot, l.fn, l.pmSleep & 3, l.pmHalt & 3,
+		      "%s%02x:%02x.%x: D%u at the sleep action, D%u during the halt, Command 0x%04x%s%s%s%s%s%s%s%s%s%s%s%s",
+		      k ? "; " : "", l.bus, l.slot, l.fn, l.pmSleep & 3, l.pmHalt & 3, l.cmdSleep,
+		      l.mseSleep || l.mseWake ? " (memory space enabled for MMIO)" : "",
 		      l.d3Done ? " (D3hot set by S0ixStandby)" : "", l.bmeCleared ? ", bus master off" : "",
 		      l.drvCleared ? ", DRV_LOAD cleared" : "", drv,
 		      l.restored ? ", header restored after D0" : "",

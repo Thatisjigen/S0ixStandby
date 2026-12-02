@@ -1,6 +1,20 @@
 # Changelog
 
-## 0.6.7 (unreleased)
+## 0.6.8 (unreleased)
+
+- `-s0ixlanpm` / `-s0ixlans0ix` (#14): when the NIC's driver had already
+  put it in D3 with Memory Space Enable off, `CTRL_EXT` read all ones and
+  DRV_LOAD and the I219 S0ix entry were skipped without a word. Memory
+  Space Enable is now set for the MMIO accesses at the sleep and wake
+  actions (Command restored afterwards); `LAN PCI power state` shows the
+  driver's Command value and `(memory space enabled for MMIO)`, and a
+  `CTRL_EXT not readable (Command, PMCSR, BAR0)` note if it still fails.
+  Each LAN sleep/wake step is in the `Recent log`.
+- `pmc-sleep-diff.sh`: uses a prebuilt `pmtel` (release asset `pmtel.zip`)
+  next to the script, in `tools/`, the current directory, `PATH` or
+  `PMTEL_BIN` before trying to compile `tools/pmtel.c`.
+
+## 0.6.7 (2026-12-01)
 
 - `s0ix-test.sh night` / `wifi`: only full wakes count (a DarkWake line
   also contains "Wake from", so a DarkWake right after closing the lid ended

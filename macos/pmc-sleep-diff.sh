@@ -14,11 +14,17 @@ SUB=${PMTEL_SUBGROUP:-cstate_counter}
 OUT="pmc-diff-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT" || exit 1
 
-PMTEL="$HERE/../tools/pmtel"
-if [ ! -x "$PMTEL" ]; then
+# A prebuilt pmtel (pmtel.zip in the release assets) next to this script,
+# in tools/, in the current directory or in PATH; else build tools/pmtel.c.
+PMTEL=""
+for p in "${PMTEL_BIN:-}" "$HERE/pmtel" "$HERE/../tools/pmtel" "./pmtel" "$(command -v pmtel 2>/dev/null)"; do
+	if [ -n "$p" ] && [ -x "$p" ]; then PMTEL="$p"; break; fi
+done
+if [ -z "$PMTEL" ]; then
 	PMTEL="$OUT/pmtel"
-	clang -O2 -o "$PMTEL" "$HERE/../tools/pmtel.c" -framework CoreFoundation -lIOReport \
-		|| { echo "Could not build tools/pmtel.c (needs the Xcode command line tools)."; exit 1; }
+	clang -O2 -o "$PMTEL" "$HERE/../tools/pmtel.c" -framework CoreFoundation -lIOReport 2>/dev/null \
+		|| { echo "No pmtel found and tools/pmtel.c can't be built (needs the Xcode command line tools)."
+		     echo "Unzip pmtel.zip from the release assets next to this script, or set PMTEL_BIN=/path/to/pmtel."; exit 1; }
 fi
 
 "$PMTEL" snap "$GROUP" "$SUB" > "$OUT/check.txt" || {
