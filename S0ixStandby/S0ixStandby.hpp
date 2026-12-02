@@ -345,7 +345,7 @@ private:
 		uint8_t bus, slot, fn, portType;
 		UInt8 pcieCap, pmCap;
 		uint16_t l1ssCap, ltrCap;
-		uint32_t lnkCap, devCap2, l1ssCapReg, l1ssCtl1, l1ssCtl2, ltrMax, l1ssCtl1Sleep;
+		uint32_t lnkCap, devCap2, l1ssCapReg, l1ssCtl1, l1ssCtl2, ltrMax, l1ssCtl1Sleep, l1ssCtl2Sleep;
 		bool valid, sleepValid, client;
 	};
 	PciRec pci[kMaxPci] {};

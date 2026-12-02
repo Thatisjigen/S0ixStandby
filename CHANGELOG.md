@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.6.8 (unreleased)
+## 0.6.9 (unreleased)
+
+- `-s0ixpcidump` (#9): `PCIe link PM at sleep` now reads L1 PM Substates
+  Control 2 at the sleep action (it printed the awake value), and every
+  L1SS entry decodes it as `[T_POWER_ON n us]`.
+- `-s0ixl12` (#9): a link that firmware or macOS already has at PCI-PM L1.2
+  is only left alone if T_POWER_ON on both ends is the value we compute;
+  otherwise it is programmed like any other link (L1.2 enabled with
+  T_POWER_ON 0 µs lets the link wake slower than the endpoint needs).
+
+## 0.6.8 (2026-12-02)
 
 - `-s0ixlanpm` / `-s0ixlans0ix` (#14): when the NIC's driver had already
   put it in D3 with Memory Space Enable off, `CTRL_EXT` read all ones and

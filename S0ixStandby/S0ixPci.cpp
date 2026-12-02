@@ -109,6 +109,13 @@ void S0ixStandby::setupPciDump()
 	if (l12Enabled) l12Setup();
 }
 
+// L1 PM Substates Control 2: T_POWER_ON scale bits 1:0 (2/10/100 us), value bits 7:3.
+static uint32_t l12TPowerOnCtl2Us(uint32_t ctl2)
+{
+	static const uint32_t kScaleUs[4] = { 2, 10, 100, 0 };
+	return kScaleUs[ctl2 & 3] * ((ctl2 >> 3) & 0x1F);
+}
+
 // One line per function: what lspci -vvv shows as LnkCtl / DevCtl2 / L1SubCtl1.
 size_t S0ixStandby::pciFormat(const PciRec &r, bool atSleep, char *out, size_t cap)
 {
@@ -117,6 +124,7 @@ size_t S0ixStandby::pciFormat(const PciRec &r, bool atSleep, char *out, size_t c
 	uint16_t pmcsr = atSleep ? r.pmSleep : r.pmcsr;
 	uint16_t lnk = atSleep ? r.lnkCtlSleep : r.lnkCtl;
 	uint32_t c1 = atSleep ? r.l1ssCtl1Sleep : r.l1ssCtl1;
+	uint32_t c2 = atSleep ? r.l1ssCtl2Sleep : r.l1ssCtl2;
 	char dstate[4] = { 'D', '?', 0, 0 };
 	if (pmcsr != 0xFFFF) dstate[1] = (char)('0' + (pmcsr & 3));
 	if (!r.pcieCap) {   // conventional PCI function (no link): power state only
@@ -134,9 +142,9 @@ size_t S0ixStandby::pciFormat(const PciRec &r, bool atSleep, char *out, size_t c
 		snCat(out, cap, n, snprintf(out + n, cap - n, ", LTR %s", (r.devCtl2 & (1u << 10)) ? "on" : "off"));
 	if (r.l1ssCap) {
 		snCat(out, cap, n, snprintf(out + n, cap - n,
-		      ", L1SS cap 0x%08x ctl1 0x%08x [ASPM L1.1 %s L1.2 %s, PCI-PM L1.1 %s L1.2 %s] ctl2 0x%08x",
+		      ", L1SS cap 0x%08x ctl1 0x%08x [ASPM L1.1 %s L1.2 %s, PCI-PM L1.1 %s L1.2 %s] ctl2 0x%08x [T_POWER_ON %u us]",
 		      r.l1ssCapReg, c1, (c1 & 8) ? "on" : "off", (c1 & 4) ? "on" : "off",
-		      (c1 & 2) ? "on" : "off", (c1 & 1) ? "on" : "off", r.l1ssCtl2));
+		      (c1 & 2) ? "on" : "off", (c1 & 1) ? "on" : "off", c2, l12TPowerOnCtl2Us(c2)));
 	}
 	if (r.ltrCap)
 		snCat(out, cap, n, snprintf(out + n, cap - n, ", LTR max snoop 0x%04x no-snoop 0x%04x",
@@ -148,7 +156,7 @@ void S0ixStandby::publishPci(const char *key, bool atSleep)
 {
 	OSArray *arr = OSArray::withCapacity(pciCount ? pciCount : 1);
 	if (!arr) return;
-	char line[320];
+	char line[384];
 	for (uint32_t k = 0; k < pciCount; k++) {
 		const PciRec &r = pci[k];
 		if (atSleep ? !r.sleepValid : !r.valid) continue;
@@ -169,6 +177,7 @@ void S0ixStandby::pciSleep()
 		r.pmSleep = r.pmCap ? r.dev->configRead16(r.pmCap + 4) : 0xFFFF;
 		r.lnkCtlSleep = r.pcieCap ? r.dev->configRead16(r.pcieCap + 0x10) : 0;
 		r.l1ssCtl1Sleep = r.l1ssCap ? r.dev->configRead32(r.l1ssCap + 8) : 0;
+		r.l1ssCtl2Sleep = r.l1ssCap ? r.dev->configRead32(r.l1ssCap + 0x0C) : 0;   // #9: was the awake value
 		r.sleepValid = true;
 	}
 }
@@ -610,7 +619,11 @@ void S0ixStandby::l12Apply()
 		if (!p.dev || !e.dev) continue;
 		if ((e.dev->configRead16(e.pmCap + 4) & 3) != 3) { l12NotD3++; continue; }
 		uint32_t p1 = p.dev->configRead32(p.l1ssCap + 8), d1 = e.dev->configRead32(e.l1ssCap + 8);
-		if ((p1 & 1) && (d1 & 1)) { l12AlreadyOn++; continue; }
+		// Already on is left alone only if T_POWER_ON is also what we would
+		// program on both ends; firmware sometimes enables L1.2 with ctl2 0.
+		if ((p1 & 1) && (d1 & 1) &&
+		    (p.dev->configRead32(p.l1ssCap + 0x0C) & kL1ssCtl2Mask) == l.ctl2 &&
+		    (e.dev->configRead32(e.l1ssCap + 0x0C) & kL1ssCtl2Mask) == l.ctl2) { l12AlreadyOn++; continue; }
 		l.saved[0] = p1; l.saved[1] = p.dev->configRead32(p.l1ssCap + 0x0C);
 		l.saved[2] = d1; l.saved[3] = e.dev->configRead32(e.l1ssCap + 0x0C);
 		l.lnkSaved[0] = p.dev->configRead16(p.pcieCap + 0x10);
